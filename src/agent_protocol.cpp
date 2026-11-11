@@ -36,7 +36,7 @@ template <class T> bool number(std::string_view text, T& value) {
 
 bool parse_agent_command(std::string_view input, AgentCommand& result) {
     if (input.empty() || input.size() > 1024) return false;
-    std::array<std::string_view, 7> fields{};
+    std::array<std::string_view, 9> fields{};
     size_t count = 0;
     while (!input.empty()) {
         if (count == fields.size()) return false;
@@ -82,6 +82,24 @@ bool parse_agent_command(std::string_view input, AgentCommand& result) {
         else return false;
         if (!number(fields[3], parsed.expected_session) || parsed.expected_session == 0 ||
             !number(fields[4], parsed.format_index) || parsed.format_index < 0 || parsed.format_index > 4095) return false;
+    } else if (count == 3 && fields[0] == "TARGET" && fields[1] == "GET") {
+        parsed.kind = AgentCommandKind::Target;
+        if (!number(fields[2], parsed.expected_session) || !parsed.expected_session) return false;
+    } else if ((count == 6 || count == 9) && fields[0] == "FRAME" && fields[1] == "TARGET") {
+        parsed.kind = AgentCommandKind::Frame;
+        parsed.target_frame = true;
+        parsed.wait_for_new = count == 9;
+        if (parsed.wait_for_new && fields[2] != "NEXT") return false;
+        const size_t offset = parsed.wait_for_new ? 3 : 2;
+        if (fields[offset] == "PNG") parsed.format = ImageFormat::Png;
+        else if (fields[offset] == "JPEG") parsed.format = ImageFormat::Jpeg;
+        else if (fields[offset] == "BMP") parsed.format = ImageFormat::Bmp;
+        else return false;
+        if (!number(fields[offset + 1], parsed.max_age_ms) || parsed.max_age_ms > 60000 ||
+            !number(fields[offset + 2], parsed.expected_session) || !parsed.expected_session ||
+            !number(fields[offset + 3], parsed.target_revision) || !parsed.target_revision) return false;
+        if (parsed.wait_for_new && (!number(fields[7], parsed.after_sequence) ||
+            !number(fields[8], parsed.wait_ms) || parsed.wait_ms > 10000)) return false;
     } else if (count == 7 && fields[0] == "FRAME" && fields[1] == "NEXT") {
         parsed.kind = AgentCommandKind::Frame;
         parsed.wait_for_new = true;

@@ -3,6 +3,13 @@
 
 int main() {
     tycapture::AgentCommand command{};
+    // Versioned target frames must require a session and target revision.
+    assert(tycapture::parse_agent_command("TARGET GET 42", command));
+    assert(tycapture::parse_agent_command("FRAME TARGET PNG 2000 42 7", command));
+    assert(tycapture::parse_agent_command("FRAME TARGET NEXT JPEG 2000 42 7 100 5000", command));
+    assert(!tycapture::parse_agent_command("TARGET GET 0", command));
+    assert(!tycapture::parse_agent_command("FRAME TARGET PNG 2000 42 0", command));
+    assert(!tycapture::parse_agent_command("FRAME TARGET NEXT JPEG 2000 42 7 100 10001", command));
     assert(tycapture::parse_agent_command("STATUS", command));
     assert(command.kind == tycapture::AgentCommandKind::Status);
     assert(tycapture::parse_agent_command("FAULT", command));

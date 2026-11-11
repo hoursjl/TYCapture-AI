@@ -9,9 +9,10 @@
 *.bak
 *.bak-*
 
-# Keep only the current release ZIP in the initial source history.
+# Preserve tracked historical archives and include the current release ZIP.
 /release/*
 !/release/TYcapture-AI-v0.1.22-20261110.zip
+!/release/TYcapture-AI-v0.2.1-20261111.zip
 
 # Unselected icon drafts and one-off generation scripts.
 /assets/icons/*

@@ -590,6 +590,7 @@ void Preview::set_zoom_focus(double focus_x, double focus_y) {
     if (!(focus_x >= 0.0 && focus_x <= 1.0)) focus_x = 0.5;
     if (!(focus_y >= 0.0 && focus_y <= 1.0)) focus_y = 0.5;
     if (focus_x == zoom_focus_x_ && focus_y == zoom_focus_y_) return;
+    ++geometry_revision_;
     zoom_focus_x_ = focus_x;
     zoom_focus_y_ = focus_y;
     if (hevc_video_callback_) hevc_video_callback_->set_video_zoom_focus(zoom_focus_x_, zoom_focus_y_);
@@ -625,6 +626,7 @@ HRESULT Preview::set_preview_zoomed(bool zoomed) {
 HRESULT Preview::set_preview_zoom_percent(unsigned int percent) {
     if (!running_ || !graph_) return VFW_E_NOT_CONNECTED;
     if (percent < 100 || percent > 400) return E_INVALIDARG;
+    if (percent != zoom_percent_) ++geometry_revision_;
     if (windowless_renderer_.control()) {
         long width = 0, height = 0;
         HRESULT hr = get_preview_size(width, height);
@@ -682,11 +684,12 @@ HRESULT Preview::adjust_zoom(int direction, bool& driver_zoom, unsigned int& per
 HRESULT Preview::set_software_mirror(bool enabled) {
     if (!running_ || (!window_ && !windowless_host_) || !callback_) return VFW_E_NOT_CONNECTED;
     if (enabled == software_mirror_) return S_OK;
+    ++geometry_revision_;
     if (preview_paused_) {
         const HRESULT hr = mirror_frame_horizontal(paused_frame_);
         if (FAILED(hr)) return hr;
     }
-    const bool visible = !enabled && !preview_paused_;
+    const bool visible = !enabled && !preview_paused_ && !software_presentation_;
     if (window_) {
         const HRESULT hr = window_->put_Visible(visible ? OATRUE : OAFALSE);
         if (FAILED(hr)) {
@@ -700,6 +703,19 @@ HRESULT Preview::set_software_mirror(bool enabled) {
     return S_OK;
 }
 
+HRESULT Preview::set_software_presentation(bool enabled) {
+    if (!running_ || (!window_ && !windowless_host_) || !callback_) return VFW_E_NOT_CONNECTED;
+    if (enabled == software_presentation_) return S_OK;
+    const bool visible = !enabled && !preview_paused_ && !software_mirror_;
+    HRESULT hr = S_OK;
+    if (window_) hr = window_->put_Visible(visible ? OATRUE : OAFALSE);
+    else ShowWindow(windowless_host_, visible ? SW_SHOWNA : SW_HIDE);
+    if (FAILED(hr)) return hr;
+    software_presentation_ = enabled;
+    if (parent_) InvalidateRect(parent_, nullptr, TRUE);
+    return S_OK;
+}
+
 HRESULT Preview::set_preview_paused(bool paused) {
     if (!running_ || (!window_ && !windowless_host_)) return VFW_E_NOT_CONNECTED;
     if (paused == preview_paused_) return S_OK;
@@ -709,8 +725,8 @@ HRESULT Preview::set_preview_paused(bool paused) {
     HRESULT hr = paused ? get_frame(frame, 2000, 0, false) : S_OK;
     if (FAILED(hr)) return hr;
     if (!running_ || session != session_id_ || window_.Get() != window.Get()) return VFW_E_NOT_CONNECTED;
-    if (window) hr = window->put_Visible(paused || software_mirror_ ? OAFALSE : OATRUE);
-    else ShowWindow(windowless_host_, paused || software_mirror_ ? SW_HIDE : SW_SHOWNA);
+    if (window) hr = window->put_Visible(paused || software_mirror_ || software_presentation_ ? OAFALSE : OATRUE);
+    else ShowWindow(windowless_host_, paused || software_mirror_ || software_presentation_ ? SW_HIDE : SW_SHOWNA);
     if (FAILED(hr)) return hr;
     if (!running_ || session != session_id_ || window_.Get() != window.Get()) return VFW_E_NOT_CONNECTED;
     paused_frame_ = std::move(frame);
@@ -726,6 +742,7 @@ void Preview::set_preserve_aspect(bool enabled) {
 }
 
 void Preview::stop() {
+    software_presentation_ = false;
     if (running_ && control_memory_enabled_ && !control_restore_failed_) control_memory_status_ = save_remembered_controls();
     graph_registration_.reset();
     if (control_) control_->Stop();
@@ -1083,6 +1100,9 @@ HRESULT Preview::get_camera_control(long property, VideoControl& result) const {
 }
 
 HRESULT Preview::set_camera_control(long property, long value, long flags) {
+    // Any geometry-control attempt makes existing image coordinates uncertain.
+    if (property == CameraControl_Pan || property == CameraControl_Tilt || property == CameraControl_Roll ||
+        property == CameraControl_Zoom) ++geometry_revision_;
     if (!source_) return VFW_E_NOT_CONNECTED;
     ComPtr<IAMCameraControl> controls;
     const HRESULT hr = source_.As(&controls);
@@ -1169,8 +1189,10 @@ HRESULT Preview::get_still_capabilities(long& capabilities) const {
     return hr;
 }
 
-HRESULT Preview::show_device_properties(HWND parent) const {
+HRESULT Preview::show_device_properties(HWND parent) {
     if (!source_) return VFW_E_NOT_CONNECTED;
+    // Driver pages can change geometry while their modal message loop serves agents.
+    ++geometry_revision_;
     ComPtr<ISpecifyPropertyPages> pages;
     HRESULT hr = source_.As(&pages);
     if (FAILED(hr)) return hr;
@@ -1188,6 +1210,7 @@ HRESULT Preview::show_stream_properties(const GUID& category, HWND parent) {
     if (!running_) return VFW_E_NOT_CONNECTED;
     if (recording_ || editing_stream_ || still_branch_) return VFW_E_WRONG_STATE;
     if (category != PIN_CATEGORY_CAPTURE && category != PIN_CATEGORY_PREVIEW && category != PIN_CATEGORY_STILL) return E_INVALIDARG;
+    ++geometry_revision_;
     ComPtr<ICaptureGraphBuilder2> builder;
     HRESULT hr = CoCreateInstance(CLSID_CaptureGraphBuilder2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&builder));
     if (SUCCEEDED(hr)) hr = builder->SetFiltergraph(graph_.Get());

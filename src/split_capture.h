@@ -14,6 +14,7 @@ struct SplitSlotStatus {
     unsigned int slot = 0;
     std::wstring device_id;
     unsigned int zoom_percent = 100;
+    double focus_x = 0.5, focus_y = 0.5;
     bool mirror = false;
     bool driver_zoom = false;
     long driver_zoom_value = 0;
@@ -42,6 +43,9 @@ public:
     unsigned int slots() const { return slots_; }
     bool running() const { return session_ != 0; }
     std::uint64_t session_id() const { return session_; }
+    std::uint64_t geometry_revision() const { return geometry_revision_; }
+    std::uint64_t published_geometry_revision() const { return published_geometry_revision_; }
+    RECT image_rect(unsigned int slot) const { return slot < slots_ ? image_rects_[slot] : RECT{}; }
 private:
     std::array<std::unique_ptr<Preview>, 4> sources_;
     std::array<HWND, 4> hosts_{};
@@ -53,5 +57,7 @@ private:
     std::array<bool, 4> mirrors_{{false, false, false, false}};
     unsigned int slots_ = 0;
     std::uint64_t session_ = 0, counter_ = 0, published_sequence_ = 0;
+    std::uint64_t geometry_revision_ = 1, published_geometry_revision_ = 0;
+    std::array<RECT,4> image_rects_{};
 };
 }

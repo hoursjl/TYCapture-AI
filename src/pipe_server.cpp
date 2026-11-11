@@ -1,5 +1,6 @@
 #include "pipe_server.h"
 #include "identity_codec.h"
+#include "frame_crop.h"
 #include <sddl.h>
 #include <wincrypt.h>
 #include <algorithm>
@@ -131,6 +132,7 @@ void PipeServer::respond_error(Connection& connection, HRESULT hr) {
 
 void PipeServer::finish_frame(Connection& connection, Preview& preview, AgentFrameResult result) {
     HRESULT hr = result.hr;
+    if (SUCCEEDED(hr)) hr=check_target(connection,false,preview.session_id(),preview.geometry_revision());
     if (SUCCEEDED(hr) && !preview.running()) hr = VFW_E_NOT_CONNECTED;
     if (SUCCEEDED(hr) && preview.session_id() != result.session) hr = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     std::string device;
@@ -140,7 +142,9 @@ void PipeServer::finish_frame(Connection& connection, Preview& preview, AgentFra
     std::ostringstream text;
     text << "OK FRAME format=" << format << " width=" << result.width << " height=" << result.height
          << " sequence=" << result.sequence << " received_utc_filetime=" << result.received_utc
-         << " session=" << result.session << " id_utf8_base64=" << device << " length=" << result.image.size() << '\n';
+         << " session=" << result.session << " id_utf8_base64=" << device;
+    append_target_header(text,connection);
+    text << " length=" << result.image.size() << '\n';
     connection.header = text.str();
     connection.image = std::move(result.image);
     connection.offset = 0;
@@ -149,6 +153,7 @@ void PipeServer::finish_frame(Connection& connection, Preview& preview, AgentFra
 
 void PipeServer::finish_split_frame(Connection& connection, SplitCapture& split, AgentFrameResult result) {
     HRESULT hr = result.hr;
+    if (SUCCEEDED(hr)) hr=check_target(connection,true,split.session_id(),split.geometry_revision());
     if (SUCCEEDED(hr) && (!split.running() || split.session_id() != result.session)) hr = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     if (FAILED(hr)) { respond_error(connection, hr); return; }
     const char* format = connection.pending_format == ImageFormat::Png ? "PNG" : connection.pending_format == ImageFormat::Jpeg ? "JPEG" : "BMP";
@@ -158,15 +163,55 @@ void PipeServer::finish_split_frame(Connection& connection, SplitCapture& split,
          << " session=" << result.session << " id_utf8_base64=";
     std::string device;
     if (FAILED(encode_identity(L"TYcapture-AI:split", device))) { respond_error(connection, E_FAIL); return; }
-    text << device << " length=" << result.image.size() << '\n';
+    text << device;
+    append_target_header(text,connection);
+    text << " length=" << result.image.size() << '\n';
     connection.header = text.str();
     connection.image = std::move(result.image);
     connection.offset = 0;
     connection.state = State::Writing;
 }
 
+HRESULT PipeServer::check_target(const Connection& connection, bool split, std::uint64_t session, std::uint64_t geometry) const {
+    if (!connection.pending_frame.target_frame) return S_OK;
+    if (!target_ || (!target_->snapshot().active && target_->snapshot().reason.empty())) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    return target_->validate(split,session,geometry,connection.pending_frame.target_revision);
+}
+
+HRESULT PipeServer::prepare_target_frame(Connection& connection, VideoFrame& frame, bool split,
+                                        std::uint64_t session, std::uint64_t geometry) {
+    if (!connection.pending_frame.target_frame) return S_OK;
+    HRESULT hr=check_target(connection,split,session,geometry);
+    if (FAILED(hr)) return hr;
+    connection.target_snapshot=target_->snapshot();
+    const auto& target=connection.target_snapshot;
+    if (frame.width != target.frame_width || frame.height != target.frame_height) {
+        target_->invalidate("frame_size_changed");
+        return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    }
+    VideoFrame cropped;
+    hr=crop_frame(frame,target.roi,cropped);
+    if (SUCCEEDED(hr)) frame=std::move(cropped);
+    return hr;
+}
+
+void PipeServer::append_target_header(std::ostringstream& text, const Connection& connection) const {
+    if (!connection.pending_frame.target_frame) return;
+    const auto& t=connection.target_snapshot;
+    std::string source;
+    encode_identity(t.source_id,source);
+    text << " target_revision=" << t.target_revision << " view_revision=" << t.view_revision
+         << " frame_width=" << t.frame_width << " frame_height=" << t.frame_height
+         << " roi_x=" << t.roi.left << " roi_y=" << t.roi.top
+         << " roi_width=" << t.roi.right-t.roi.left << " roi_height=" << t.roi.bottom-t.roi.top
+         << " slot=" << t.slot << " source_id_utf8_base64=" << source;
+}
+
 void PipeServer::start_frame(Connection& connection, Preview& preview, SplitCapture* split) {
     const auto& command = connection.pending_frame;
+    const HRESULT target_hr=check_target(connection,split != nullptr,split ? split->session_id() : preview.session_id(),
+                                         split ? split->geometry_revision() : preview.geometry_revision());
+    if (FAILED(target_hr)) { respond_error(connection,target_hr); return; }
     if (split) {
         HRESULT hr = !split->running() ? VFW_E_NOT_CONNECTED :
             command.expected_session && split->session_id() != command.expected_session ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) : S_OK;
@@ -178,6 +223,7 @@ void PipeServer::start_frame(Connection& connection, Preview& preview, SplitCapt
             else respond_error(connection, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
             return;
         }
+        if (SUCCEEDED(hr)) hr=prepare_target_frame(connection,frame,true,session,split->geometry_revision());
         if (SUCCEEDED(hr)) hr = connection.worker.start(std::move(frame), command.format, session, L"TYcapture-AI:split");
         if (FAILED(hr)) respond_error(connection, hr);
         else { connection.pending_format = command.format; connection.state = State::Processing; }
@@ -195,6 +241,7 @@ void PipeServer::start_frame(Connection& connection, Preview& preview, SplitCapt
         return;
     }
     if (SUCCEEDED(hr) && (!preview.running() || preview.session_id() != session)) hr = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    if (SUCCEEDED(hr)) hr=prepare_target_frame(connection,frame,false,session,preview.geometry_revision());
     if (SUCCEEDED(hr)) hr = connection.worker.start(std::move(frame), command.format, session, device);
     if (FAILED(hr)) respond_error(connection, hr);
     else { connection.pending_format = command.format; connection.state = State::Processing; }
@@ -205,8 +252,41 @@ void PipeServer::respond(Connection& connection, Preview& preview, HWND parent, 
     AgentResponse response{};
     const bool parsed = parse_agent_command(connection.request, command);
     if (split && parsed && command.kind != AgentCommandKind::Frame &&
-        command.kind != AgentCommandKind::Status && command.kind != AgentCommandKind::Split) {
+        command.kind != AgentCommandKind::Status && command.kind != AgentCommandKind::Split && command.kind != AgentCommandKind::Target) {
         respond_error(connection, VFW_E_WRONG_STATE);
+        return;
+    }
+    if (parsed && command.kind == AgentCommandKind::Target) {
+        const bool running=split ? split->running() : preview.running();
+        const auto session=split ? split->session_id() : preview.session_id();
+        if (!running) { respond_error(connection,VFW_E_NOT_CONNECTED); return; }
+        if (session != command.expected_session) { respond_error(connection,HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH)); return; }
+        // An earlier connection in this tick may have changed a geometry control.
+        if (target_) target_->synchronize(split != nullptr,session,split ? split->geometry_revision() : preview.geometry_revision());
+        const FocusTargetSnapshot empty{};
+        const auto& t=target_ ? target_->snapshot() : empty;
+        std::ostringstream json;
+        json << "{\"active\":" << (t.active ? "true" : "false")
+             << ",\"state\":\"" << (t.active ? "fixed_roi" : t.reason.empty() || t.reason == "cleared" ? "none" : "invalidated")
+             << "\",\"reason\":\"" << t.reason << "\",\"mode\":\"" << (split ? "split" : "single")
+             << "\",\"target_revision\":" << t.target_revision << ",\"view_revision\":" << t.view_revision;
+        if (t.active) {
+            std::string source;
+            const HRESULT identity_hr=encode_identity(t.source_id,source);
+            if (FAILED(identity_hr)) { respond_error(connection,identity_hr); return; }
+            json << ",\"selection_sequence\":" << t.selection_sequence
+                 << ",\"selection_received_utc_filetime\":" << t.selection_received_utc
+                 << ",\"frame_width\":" << t.frame_width << ",\"frame_height\":" << t.frame_height
+                 << ",\"x\":" << t.roi.left << ",\"y\":" << t.roi.top
+                 << ",\"width\":" << t.roi.right-t.roi.left << ",\"height\":" << t.roi.bottom-t.roi.top
+                 << ",\"slot\":" << t.slot << ",\"source_id_utf8_base64\":\"" << source
+                 << "\",\"zoom_percent\":" << t.zoom_percent << ",\"mirror\":" << (t.mirror ? "true" : "false")
+                 << ",\"focus_x\":" << t.focus_x << ",\"focus_y\":" << t.focus_y;
+        }
+        json << '}';
+        const auto body=json.str(); connection.image.assign(body.begin(),body.end());
+        connection.header="OK TARGET session="+std::to_string(session)+" length="+std::to_string(body.size())+"\n";
+        connection.offset=0; connection.state=State::Writing;
         return;
     }
     if (parsed && command.kind == AgentCommandKind::Split) {
@@ -360,7 +440,10 @@ void PipeServer::respond(Connection& connection, Preview& preview, HWND parent, 
     connection.state = State::Writing;
 }
 
-void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split) {
+void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusTarget* target) {
+    target_=target;
+    if (target_) target_->synchronize(split != nullptr,split ? split->session_id() : preview.session_id(),
+                                      split ? split->geometry_revision() : preview.geometry_revision());
     if (connections_.empty()) return;
     const auto now = GetTickCount64();
     for (auto& item : connections_) {
@@ -431,6 +514,12 @@ void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split) {
                 connection.request += data[i];
             }
             continue;
+        }
+        // Recheck immediately before the first response byte, including delayed writes.
+        if (!connection.offset && connection.pending_frame.target_frame && connection.header.rfind("OK FRAME ",0)==0) {
+            const HRESULT hr=check_target(connection,split != nullptr,split ? split->session_id() : preview.session_id(),
+                                           split ? split->geometry_revision() : preview.geometry_revision());
+            if (FAILED(hr)) { respond_error(connection,hr); continue; }
         }
         const size_t total = connection.header.size() + connection.image.size();
         const size_t remaining = connection.offset < connection.header.size()

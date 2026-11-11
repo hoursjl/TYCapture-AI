@@ -3,7 +3,9 @@
 #include "agent_dispatch.h"
 #include "agent_frame_worker.h"
 #include "split_capture.h"
+#include "focus_target.h"
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,7 +28,7 @@ public:
     PipeServer(const PipeServer&) = delete;
     PipeServer& operator=(const PipeServer&) = delete;
     HRESULT start(const std::wstring& name);
-    void tick(Preview& preview, HWND parent = nullptr, SplitCapture* split = nullptr);
+    void tick(Preview& preview, HWND parent = nullptr, SplitCapture* split = nullptr, FocusTarget* target = nullptr);
     void stop();
     unsigned int capacity() const { return options_.max_connections; }
 private:
@@ -43,6 +45,7 @@ private:
         size_t offset = 0;
         ImageFormat pending_format = ImageFormat::Png;
         AgentCommand pending_frame{};
+        FocusTargetSnapshot target_snapshot{};
         std::uint64_t frame_deadline = 0;
         AgentFrameWorker worker;
     };
@@ -52,9 +55,14 @@ private:
     void finish_frame(Connection& connection, Preview& preview, AgentFrameResult result);
     void finish_split_frame(Connection& connection, SplitCapture& split, AgentFrameResult result);
     void start_frame(Connection& connection, Preview& preview, SplitCapture* split);
+    HRESULT prepare_target_frame(Connection& connection, VideoFrame& frame, bool split,
+                                 std::uint64_t session, std::uint64_t geometry);
+    HRESULT check_target(const Connection& connection, bool split, std::uint64_t session, std::uint64_t geometry) const;
+    void append_target_header(std::ostringstream& text, const Connection& connection) const;
     void note(const char* event, const char* detail);
     Options options_;
     AgentFrameWorker::Encode encode_;
+    FocusTarget* target_ = nullptr;
     std::vector<std::unique_ptr<Connection>> connections_;
 };
 

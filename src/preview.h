@@ -82,6 +82,9 @@ public:
     HRESULT set_preview_zoom_percent(unsigned int percent);
     HRESULT set_software_mirror(bool enabled);
     bool software_mirror() const { return software_mirror_; }
+    HRESULT set_software_presentation(bool enabled);
+    bool software_presentation() const { return software_presentation_; }
+    std::uint64_t geometry_revision() const { return geometry_revision_; }
     HRESULT adjust_zoom(int direction, bool& driver_zoom, unsigned int& percent);
     // Normalized [0,1] focus point in source-frame coordinates used by wheel zoom.
     void set_zoom_focus(double focus_x, double focus_y);
@@ -112,7 +115,7 @@ public:
     HRESULT get_still_event(VideoFrame& result, std::uint64_t expected_session, std::uint64_t after_sequence) const;
     HRESULT close_still(std::uint64_t expected_session, bool completed = false);
     HRESULT set_device_flip(long flag, bool enabled, std::uint64_t expected_session);
-    HRESULT show_device_properties(HWND parent) const;
+    HRESULT show_device_properties(HWND parent);
     HRESULT show_stream_properties(const GUID& category, HWND parent);
     HRESULT get_stream_formats(const GUID& category, std::vector<StreamFormat>& result) const;
     HRESULT get_stream_format(const GUID& category, StreamFormat& result) const;
@@ -187,6 +190,8 @@ private:
     long aspect_height_ = 0;
     bool preview_paused_ = false;
     bool software_mirror_ = false;
+    bool software_presentation_ = false;
+    std::uint64_t geometry_revision_ = 1;
     bool preview_zoomed_ = false;
     bool zoom_driver_ = false;
     unsigned int zoom_percent_ = 100;

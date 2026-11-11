@@ -30,6 +30,7 @@
 #include "zoom_ratio.h"
 #include "minimal_window.h"
 #include "embedded_help.h"
+#include "focus_selection.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -120,6 +121,8 @@ constexpr UINT kWindowlessPreview = 241;
 constexpr UINT kCrosshair = 242;
 constexpr UINT kHelpContents = 243;
 constexpr UINT kHelpPdf = 268;
+constexpr UINT kFocusSelect = 269;
+constexpr UINT kFocusClear = 270;
 constexpr UINT kHelpAbout = 244;
 constexpr UINT kRememberControls = 246;
 constexpr UINT kSnapshotTimestamp = 247;
@@ -233,6 +236,9 @@ LRESULT active_device = CB_ERR;
 LRESULT active_audio = 0;
 LRESULT active_compressor = 0;
 tycapture::Preview preview;
+tycapture::FocusTarget focus_target;
+tycapture::FocusSelection focus_selection;
+tycapture::FocusTargetSnapshot focus_selection_base;
 tycapture::SplitCapture split_capture;
 tycapture::SplitHevcRecording split_recorder;
 tycapture::SplitAudioCapture split_audio_capture;
@@ -261,6 +267,9 @@ tycapture::PipeServer agent_pipe({}, agent_pipe_options());
 tycapture::SnapshotWorker snapshot_worker;
 struct SplitSetupResult { unsigned int slots = 2; std::vector<std::wstring> ids; };
 INT_PTR CALLBACK split_setup_dialog(HWND dialog, UINT message, WPARAM wp, LPARAM lp);
+void cancel_focus_selection(HWND hwnd);
+void sync_focus_target(HWND hwnd);
+bool focus_pointer_message(HWND hwnd, const MSG& message);
 
 void stop_split_preview(HWND hwnd) {
     (void)hwnd;
@@ -441,16 +450,52 @@ int split_focus_from_point(POINT pt, double& focus_x, double& focus_y) {
     return slot;
 }
 
+// Compose the frame and guides offscreen before updating the visible surface.
+class VideoPaintBuffer {
+public:
+    VideoPaintBuffer(HDC destination, const RECT& bounds) : destination_(destination), bounds_(bounds) {
+        const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+        if (!destination || width <= 0 || height <= 0) return;
+        memory_ = CreateCompatibleDC(destination);
+        if (!memory_) return;
+        bitmap_ = CreateCompatibleBitmap(destination, width, height);
+        if (!bitmap_) return;
+        original_ = SelectObject(memory_, bitmap_);
+        if (!original_ || original_ == HGDI_ERROR) return;
+        ready_ = SetWindowOrgEx(memory_, bounds.left, bounds.top, nullptr) != FALSE;
+    }
+    ~VideoPaintBuffer() {
+        if (ready_) BitBlt(destination_, bounds_.left, bounds_.top, bounds_.right - bounds_.left,
+                           bounds_.bottom - bounds_.top, memory_, bounds_.left, bounds_.top, SRCCOPY);
+        if (original_ && original_ != HGDI_ERROR) SelectObject(memory_, original_);
+        if (bitmap_) DeleteObject(bitmap_);
+        if (memory_) DeleteDC(memory_);
+    }
+    VideoPaintBuffer(const VideoPaintBuffer&) = delete;
+    VideoPaintBuffer& operator=(const VideoPaintBuffer&) = delete;
+    HDC dc() const { return ready_ ? memory_ : nullptr; }
+private:
+    HDC destination_ = nullptr, memory_ = nullptr;
+    HBITMAP bitmap_ = nullptr;
+    HGDIOBJ original_ = nullptr;
+    RECT bounds_{};
+    bool ready_ = false;
+};
+
 LRESULT CALLBACK display_subclass_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    // Owner drawing replaces the entire surface; a separate erase would flash.
+    if (message == WM_ERASEBKGND) return 1;
     if (message == WM_MOUSEMOVE) {
+        if (focus_selection.armed()) return 0;
         const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (split_preview_active) {
             double focus_x = 0.5, focus_y = 0.5;
             const int slot = split_focus_from_point(pt, focus_x, focus_y);
-            if (slot >= 0) split_capture.set_zoom_focus(static_cast<unsigned int>(slot), focus_x, focus_y);
+            if (slot >= 0 && !focus_target.snapshot().active)
+                split_capture.set_zoom_focus(static_cast<unsigned int>(slot), focus_x, focus_y);
         } else if (preview.running()) {
             double focus_x = 0.5, focus_y = 0.5;
-            if (preview_focus_from_point(pt, focus_x, focus_y)) preview.set_zoom_focus(focus_x, focus_y);
+            if (!focus_target.snapshot().active && preview_focus_from_point(pt, focus_x, focus_y)) preview.set_zoom_focus(focus_x, focus_y);
         }
         return DefSubclassProc(hwnd, message, wp, lp);
     }
@@ -1323,6 +1368,115 @@ HRESULT acquire_output_frame(tycapture::VideoFrame& frame) {
     return preview.get_frame(frame);
 }
 
+RECT focus_display_rect() {
+    RECT client{}; GetClientRect(display,&client);
+    return split_preview_active ? client : preview.display_rect(client.right,client.bottom);
+}
+
+void cancel_focus_selection(HWND hwnd) {
+    if (!focus_selection.armed()) return;
+    focus_selection.cancel();
+    if (GetCapture()==hwnd) ReleaseCapture();
+    if (preview.running()) preview.set_software_presentation(focus_target.snapshot().active);
+    InvalidateRect(display,nullptr,FALSE);
+}
+
+void sync_focus_target(HWND hwnd) {
+    const auto session=current_capture_session();
+    const auto geometry=split_preview_active ? split_capture.geometry_revision() : preview.geometry_revision();
+    const bool was_active=focus_target.snapshot().active;
+    focus_target.synchronize(split_preview_active,session,geometry);
+    if (focus_selection.armed() && (focus_selection_base.session!=session ||
+        focus_selection_base.split!=split_preview_active || focus_selection_base.view_revision!=geometry))
+        cancel_focus_selection(hwnd);
+    if (preview.running()) preview.set_software_presentation(focus_selection.armed() || focus_target.snapshot().active);
+    if (was_active && !focus_target.snapshot().active) {
+        SetWindowTextW(status,L"焦点目标已失效，请重新框选");
+        InvalidateRect(display,nullptr,FALSE);
+    }
+}
+
+HRESULT begin_focus_selection(HWND hwnd) {
+    if (!preview.running() && !split_preview_active) return VFW_E_NOT_CONNECTED;
+    if (!split_preview_active && preview.preview_paused()) return VFW_E_WRONG_STATE;
+    finish_minimal_pointer(hwnd);
+    cancel_focus_selection(hwnd);
+    if (split_preview_active) {
+        const HRESULT hr=split_capture.refresh(split_capture.session_id(),2000);
+        if (FAILED(hr) && hr!=E_PENDING) return hr;
+        if (split_capture.published_geometry_revision()!=split_capture.geometry_revision()) return HRESULT_FROM_WIN32(ERROR_BUSY);
+    }
+    tycapture::VideoFrame frame;
+    HRESULT hr=acquire_output_frame(frame);
+    if (FAILED(hr)) return hr;
+    if (!split_preview_active) {
+        hr=preview.set_software_presentation(true);
+        if (FAILED(hr)) return hr;
+    }
+    focus_selection_base={};
+    focus_selection_base.split=split_preview_active;
+    focus_selection_base.session=current_capture_session();
+    focus_selection_base.view_revision=split_preview_active ? split_capture.geometry_revision() : preview.geometry_revision();
+    focus_selection_base.frame_width=frame.width; focus_selection_base.frame_height=frame.height;
+    focus_selection_base.selection_sequence=frame.sequence;
+    focus_selection_base.selection_received_utc=frame.received_utc;
+    std::array<RECT,4> regions{};
+    const unsigned int count=split_preview_active ? split_capture.slots() : 1;
+    for (unsigned int i=0;i<count;++i) regions[i]=split_preview_active ? split_capture.image_rect(i) : RECT{0,0,frame.width,frame.height};
+    focus_selection.arm(std::move(frame),regions,count);
+    SetFocus(hwnd);
+    SetWindowTextW(status,L"拖动框选焦点区域；Esc 取消；当前仅固定区域，不跟踪移动物体");
+    InvalidateRect(display,nullptr,FALSE);
+    return S_OK;
+}
+
+bool focus_pointer_message(HWND hwnd, const MSG& message) {
+    if (!focus_selection.armed()) return false;
+    if (message.message==WM_KEYDOWN && message.wParam==VK_ESCAPE) {
+        cancel_focus_selection(hwnd); SetWindowTextW(status,L"已取消框选"); return true;
+    }
+    if (message.message!=WM_LBUTTONDOWN && message.message!=WM_MOUSEMOVE && message.message!=WM_LBUTTONUP &&
+        message.message!=WM_MOUSEWHEEL) return false;
+    if (message.hwnd!=hwnd && message.hwnd!=display && !IsChild(display,message.hwnd)) return false;
+    if (message.message==WM_MOUSEWHEEL) return true;
+    POINT point{GET_X_LPARAM(message.lParam),GET_Y_LPARAM(message.lParam)};
+    if (!ClientToScreen(message.hwnd,&point) || !ScreenToClient(display,&point)) return false;
+    SetCursor(LoadCursorW(nullptr,IDC_CROSS));
+    if (message.message==WM_LBUTTONDOWN) {
+        if (focus_selection.begin_drag(point,focus_display_rect())) {
+            SetCapture(hwnd);
+            if (GetCapture()!=hwnd) cancel_focus_selection(hwnd);
+        }
+        return true;
+    }
+    if (!focus_selection.dragging()) return true;
+    if (GetCapture()!=hwnd) { cancel_focus_selection(hwnd); return true; }
+    focus_selection.move(point);
+    if (message.message==WM_LBUTTONUP) {
+        RECT roi{};
+        const bool valid=focus_selection.bounds(focus_display_rect(),roi);
+        const int slot=focus_selection.slot();
+        auto selected=focus_selection_base;
+        selected.roi=roi;
+        if (valid && split_preview_active) {
+            tycapture::SplitSlotStatus source;
+            if (!split_capture.slot_status(static_cast<unsigned int>(slot),source)) { cancel_focus_selection(hwnd); return true; }
+            selected.slot=slot; selected.source_id=source.device_id;
+            selected.zoom_percent=source.zoom_percent; selected.mirror=source.mirror;
+            selected.focus_x=source.focus_x; selected.focus_y=source.focus_y;
+        } else if (valid) {
+            selected.source_id=preview.device_id(); selected.zoom_percent=preview.preview_zoom_percent();
+            selected.mirror=preview.software_mirror(); selected.focus_x=preview.zoom_focus_x(); selected.focus_y=preview.zoom_focus_y();
+        }
+        const HRESULT hr=valid ? focus_target.select(std::move(selected)) : E_INVALIDARG;
+        cancel_focus_selection(hwnd);
+        SetWindowTextW(status,SUCCEEDED(hr) ? L"焦点区域已固定，Agent 可读取裁剪帧；目标移动需重新框选" : L"框选无效，请在同一路画面内选择至少 2×2 像素区域");
+        sync_focus_target(hwnd);
+    } else if (!(message.wParam & MK_LBUTTON)) cancel_focus_selection(hwnd);
+    InvalidateRect(display,nullptr,FALSE);
+    return true;
+}
+
 HRESULT save_snapshot(HWND hwnd) {
     if (!preview.running() && !split_preview_active) return VFW_E_NOT_CONNECTED;
     if (snapshot_worker.busy()) return HRESULT_FROM_WIN32(ERROR_BUSY);
@@ -1438,13 +1592,15 @@ void refresh() {
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     switch (message) {
     case WM_CANCELMODE:
+        cancel_focus_selection(hwnd);
         finish_minimal_pointer(hwnd);
         return 0;
     case WM_CAPTURECHANGED:
+        if (reinterpret_cast<HWND>(lp) != hwnd) cancel_focus_selection(hwnd);
         if (reinterpret_cast<HWND>(lp) != hwnd) minimal_pointer_hit = HTNOWHERE;
         return 0;
     case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE) finish_minimal_pointer(hwnd);
+        if (LOWORD(wp) == WA_INACTIVE) { cancel_focus_selection(hwnd); finish_minimal_pointer(hwnd); }
         break;
     case WM_GETMINMAXINFO:
         if (!fullscreen) reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = minimal_mode ? POINT{160, 90} : POINT{820, 230};
@@ -1503,6 +1659,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             }
             AppendMenuW(view_menu, MF_POPUP, reinterpret_cast<UINT_PTR>(flip_menu), L"Device orientation");
             AppendMenuW(view_menu, MF_STRING, kViewPause, L"Pause preview\tSpace");
+            AppendMenuW(view_menu, MF_STRING, kFocusSelect, L"框选焦点目标\tCtrl+R");
+            AppendMenuW(view_menu, MF_STRING, kFocusClear, L"清除焦点目标");
             AppendMenuW(view_menu, MF_STRING, kViewZoom, L"Zoom preview\tCtrl+Z");
             AppendMenuW(view_menu, MF_STRING, kWindowlessPreview, L"VMR9 windowless preview");
             AppendMenuW(view_menu, MF_STRING | MF_GRAYED, kSplitPreview2, L"Start 2-camera split preview");
@@ -1839,12 +1997,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (wp == kPipeTimer) {
+            sync_focus_target(hwnd);
             sync_record_indicator(hwnd);
             sync_pause_display();
-            if (preview.running() && preview.software_mirror() && !preview.preview_paused()) {
+            if (preview.running() && (preview.software_mirror() || preview.software_presentation()) && !preview.preview_paused()) {
                 static ULONGLONG last_mirror_redraw = 0;
                 const ULONGLONG now = GetTickCount64();
-                if (now - last_mirror_redraw >= 66) { last_mirror_redraw = now; InvalidateRect(display, nullptr, FALSE); }
+                if (now - last_mirror_redraw >= 33) { last_mirror_redraw = now; InvalidateRect(display, nullptr, FALSE); }
             }
             if (split_preview_active) {
                 const auto session = split_capture.session_id();
@@ -1903,7 +2062,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                 }
             }
             const bool was_running = preview.running();
-            agent_pipe.tick(preview, display, split_preview_active ? &split_capture : nullptr);
+            agent_pipe.tick(preview, display, split_preview_active ? &split_capture : nullptr, &focus_target);
+            sync_focus_target(hwnd);
             if (timed_running && current_capture_session() != timed_session) {
                 stop_timed_snapshots(hwnd);
                 SetWindowTextW(status, L"定时截图已停止：采集会话已改变");
@@ -1944,22 +2104,52 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             return TRUE;
         }
         if (item->CtlID != kVideoSurface) break;
+        VideoPaintBuffer paint(item->hDC, item->rcItem);
+        if (!paint.dc()) return TRUE;
+        DRAWITEMSTRUCT buffered = *item;
+        buffered.hDC = paint.dc();
+        item = &buffered;
         const int width = item->rcItem.right - item->rcItem.left;
         const int height = item->rcItem.bottom - item->rcItem.top;
+        if (focus_selection.armed()) {
+            const RECT rect=focus_display_rect();
+            const auto* frame=focus_selection.frame();
+            tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,frame,false);
+            RECT roi{};
+            if (focus_selection.bounds(rect,roi)) tycapture::draw_focus_rect(item->hDC,rect,frame->width,frame->height,roi);
+            SetBkMode(item->hDC,TRANSPARENT); SetTextColor(item->hDC,RGB(60,220,190));
+            const wchar_t hint[]=L"拖动框选 / Esc 取消";
+            TextOutW(item->hDC,rect.left+8,rect.top+8,hint,static_cast<int>(std::size(hint)-1));
+            return TRUE;
+        }
         if (split_preview_active) {
             tycapture::draw_paused_frame(item->hDC, item->rcItem, item->rcItem, split_frame.sequence ? &split_frame : nullptr, false);
+            const auto& target=focus_target.snapshot();
+            if (target.active) tycapture::draw_focus_rect(item->hDC,item->rcItem,target.frame_width,target.frame_height,target.roi);
             return TRUE;
         }
         const RECT rect = preview.display_rect(width, height);
         tycapture::VideoFrame live_frame{};
+        const auto& target=focus_target.snapshot();
+        if (target.active && !preview.preview_paused()) {
+            if (SUCCEEDED(preview.get_frame(live_frame))) {
+                if (live_frame.width!=target.frame_width || live_frame.height!=target.frame_height) focus_target.invalidate("frame_size_changed");
+                tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,&live_frame,false);
+                if (preview.crosshair_enabled()) tycapture::draw_crosshair(item->hDC,rect);
+                if (target.active) tycapture::draw_focus_rect(item->hDC,rect,target.frame_width,target.frame_height,target.roi);
+            } else tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,nullptr,false);
+            return TRUE;
+        }
         const tycapture::VideoFrame* frame = preview.paused_frame();
         if (!frame && preview.software_mirror() && SUCCEEDED(preview.get_frame(live_frame, 2000, 0, false))) frame = &live_frame;
         tycapture::draw_paused_frame(item->hDC, item->rcItem, rect, frame, preview.preview_zoom_percent(), preview.zoom_focus_x(), preview.zoom_focus_y());
         if (frame && preview.windowless_preview_active() && preview.picture_overlay()) tycapture::draw_paused_picture(item->hDC, rect, frame->width, frame->height, *preview.picture_overlay(), preview.picture_opacity());
         if (frame && preview.crosshair_enabled()) tycapture::draw_crosshair(item->hDC, rect);
+        if (target.active) tycapture::draw_focus_rect(item->hDC,rect,target.frame_width,target.frame_height,target.roi);
         return TRUE;
     }
     case WM_CONTEXTMENU: {
+        cancel_focus_selection(hwnd);
         finish_minimal_pointer(hwnd);
         const POINT screen{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         HMENU popup = CreatePopupMenu();
@@ -1973,12 +2163,15 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         AppendMenuW(popup, MF_STRING, preview.recording() || split_recording ? kEndRecord : kRecord,
                     preview.recording() || split_recording ? L"End recording" : L"Record...");
         AppendMenuW(popup, MF_STRING, kSnapshot, L"Snapshot");
+        AppendMenuW(popup, MF_STRING, kFocusSelect, L"框选焦点目标\tCtrl+R");
+        AppendMenuW(popup, MF_STRING | (focus_target.snapshot().active ? MF_ENABLED : MF_GRAYED), kFocusClear, L"清除焦点目标");
         if (!minimal_mode) AppendMenuW(popup, MF_STRING, kViewMinimal, L"Minimal mode (video only)");
         TrackPopupMenu(popup, TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd, nullptr);
         DestroyMenu(popup);
         return 0;
     }
     case WM_SIZE: {
+        cancel_focus_selection(hwnd);
         const int width = LOWORD(lp), height = HIWORD(lp);
         const bool video_only = fullscreen || minimal_mode;
         const int display_height = video_only ? height : (height > 132 ? height - 132 : 0);
@@ -1995,6 +2188,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_INITMENUPOPUP:
         if (reinterpret_cast<HMENU>(wp) == view_menu) {
+            EnableMenuItem(view_menu,kFocusSelect,MF_BYCOMMAND | ((split_preview_active || (preview.running() && !preview.preview_paused())) ? MF_ENABLED : MF_GRAYED));
+            EnableMenuItem(view_menu,kFocusClear,MF_BYCOMMAND | (focus_target.snapshot().active ? MF_ENABLED : MF_GRAYED));
             const bool split_allowed = !preview.running() && !preview.recording() && !record_starting && !record_stopping && !monitor_transition;
             EnableMenuItem(view_menu, kSplitPreview2, MF_BYCOMMAND | (split_allowed && devices.size() >= 2 ? MF_ENABLED : MF_GRAYED));
             EnableMenuItem(view_menu, kSplitPreview4, MF_BYCOMMAND | (split_allowed && devices.size() >= 4 ? MF_ENABLED : MF_GRAYED));
@@ -2066,6 +2261,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_COMMAND:
+        if (focus_selection.armed() && LOWORD(wp)!=kFocusSelect) cancel_focus_selection(hwnd);
         if (LOWORD(wp) == kExternalDuringRecord) {
             if (preview.recording() || record_starting || record_stopping || monitor_transition || external_listening) { SetWindowTextW(status, L"Stop recording or listener before changing camera button mode"); return 0; }
             external_during_recording = !external_during_recording;
@@ -2272,7 +2468,19 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             }
             break;
         }
-        case kViewFullscreen: case kExitFullscreen: toggle_fullscreen(hwnd); break;
+        case kFocusSelect: {
+            const HRESULT hr=begin_focus_selection(hwnd);
+            if (FAILED(hr)) {
+                wchar_t error[128];
+                swprintf_s(error,L"无法框选（0x%08lX），请恢复实时预览后重试",static_cast<unsigned long>(hr));
+                SetWindowTextW(status,error);
+            }
+            break;
+        }
+        case kFocusClear:
+            cancel_focus_selection(hwnd); focus_target.clear(); sync_focus_target(hwnd);
+            SetWindowTextW(status,L"已清除焦点目标"); InvalidateRect(display,nullptr,FALSE); break;
+        case kViewFullscreen: case kExitFullscreen: cancel_focus_selection(hwnd); toggle_fullscreen(hwnd); break;
         case kHelpContents: case kHelpPdf: {
             const HRESULT hr = open_help(hwnd, LOWORD(wp) == kHelpPdf);
             if (FAILED(hr)) {
@@ -2378,7 +2586,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             break;
         }
         case kViewChrome: case kShowTitle: toggle_chrome(hwnd); break;
-        case kViewMinimal: toggle_minimal(hwnd); break;
+        case kViewMinimal: cancel_focus_selection(hwnd); toggle_minimal(hwnd); break;
         case kClipboardMode:
             clipboard_mode = !clipboard_mode;
             CheckMenuItem(capture_menu, kClipboardMode, MF_BYCOMMAND | (clipboard_mode ? MF_CHECKED : MF_UNCHECKED));
@@ -2793,6 +3001,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     if (!hwnd) { CoUninitialize(); return 1; }
     ShowWindow(hwnd, show);
     ACCEL keys[] = {{FVIRTKEY | FALT, VK_RETURN, kViewFullscreen}, {FVIRTKEY, VK_F11, kViewChrome},
+                    {FVIRTKEY | FCONTROL, 'R', kFocusSelect},
                     {FVIRTKEY | FCONTROL, 'M', kViewMinimal},
                     {FVIRTKEY, VK_F12, kViewTopmost}, {FVIRTKEY, VK_ESCAPE, kExitFullscreenKey},
                     {FVIRTKEY, VK_F1, kHelpContents},
@@ -2802,6 +3011,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     HACCEL accelerators = CreateAcceleratorTableW(keys, static_cast<int>(sizeof(keys) / sizeof(keys[0])));
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        sync_focus_target(hwnd);
+        if (focus_pointer_message(hwnd,message)) continue;
         if (minimal_pointer_message(hwnd, message)) continue;
         if (message.message == WM_MOUSEWHEEL && display) {
             POINT point{GET_X_LPARAM(message.lParam), GET_Y_LPARAM(message.lParam)};
