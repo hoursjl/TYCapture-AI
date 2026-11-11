@@ -1,0 +1,226 @@
+﻿#pragma once
+
+#include <cwchar>
+#include <string>
+#include <string_view>
+
+namespace tycapture {
+
+struct UiTextPair {
+    const wchar_t* source;
+    const wchar_t* chinese;
+};
+
+inline const wchar_t* localize_ui_text(const wchar_t* text) {
+    if (!text) return text;
+    static constexpr UiTextPair translations[] = {
+        {L"File", L"文件"}, {L"View", L"视图"}, {L"Capture", L"采集"},
+        {L"Audio source inputs", L"音频输入"}, {L"Help", L"帮助"},
+        {L"Open video folder", L"打开录像文件夹"}, {L"Open snapshot folder", L"打开截图文件夹"},
+        {L"Keep aspect ratio", L"保持比例"}, {L"Source", L"源格式"}, {L"Aspect ratio", L"宽高比"},
+        {L"Current display", L"当前显示器"}, {L"Full screen display", L"全屏显示器"},
+        {L"Device mirror", L"设备水平翻转"}, {L"Device vertical flip", L"设备垂直翻转"},
+        {L"Device orientation", L"设备方向"}, {L"Pause preview\tSpace", L"暂停预览\t空格"},
+        {L"Zoom preview\tCtrl+Z", L"缩放预览\tCtrl+Z"}, {L"VMR9 windowless preview", L"VMR9 无窗口预览"},
+        {L"Start 2-camera split preview", L"启动双摄像头分屏预览"},
+        {L"Start 4-camera split preview", L"启动四摄像头分屏预览"},
+        {L"Configure split cameras...", L"配置分屏摄像头..."}, {L"Crosshair", L"十字线"},
+        {L"Image controls...", L"图像控制..."}, {L"Remember camera controls", L"记住摄像头参数"},
+        {L"Always on top", L"始终置顶"}, {L"Restore preview size", L"恢复预览大小"},
+        {L"Full screen", L"全屏"}, {L"Hide title and menu", L"隐藏标题栏和菜单"},
+        {L"Copy snapshots to clipboard", L"复制截图到剪贴板"},
+        {L"Add timestamp to snapshots", L"为截图添加时间戳"},
+        {L"Configure snapshot file...", L"配置截图文件..."}, {L"Still pin snapshot", L"Still 引脚截图"},
+        {L"Still pin format...", L"Still 引脚格式..."},
+        {L"Enable still snapshots during recording", L"录像时启用 Still 截图"},
+        {L"Use still pin for timed snapshots", L"定时截图使用 Still 引脚"},
+        {L"Listen for camera snapshot button", L"监听摄像头截图按钮"},
+        {L"Enable camera button during recording", L"录像时启用摄像头按钮"},
+        {L"Start timed snapshots...", L"开始定时截图..."}, {L"Stop timed snapshots", L"停止定时截图"},
+        {L"Recording time limit...", L"录像时长限制..."}, {L"H.265 bitrate...", L"H.265 码率..."},
+        {L"None", L"无"}, {L"Video", L"视频"}, {L"Audio", L"音频"}, {L"AVI master stream", L"AVI 主流"},
+        {L"Audio device properties...", L"音频设备属性..."}, {L"Audio capture format...", L"音频采集格式..."},
+        {L"Uncompressed", L"未压缩"}, {L"Audio compressor", L"音频压缩器"},
+        {L"Monitor audio", L"监听音频"}, {L"Mute monitor", L"静音监听"},
+        {L"Monitor volume down\tF9", L"降低监听音量\tF9"},
+        {L"Monitor volume up\tF10", L"提高监听音量\tF10"},
+        {L"Audio inputs unavailable", L"音频输入不可用"}, {L"User guide\tF1", L"用户手册\tF1"},
+        {L"About TYcapture-AI", L"关于 TYcapture-AI"},
+        {L"Refresh", L"刷新"}, {L"Preview", L"预览"}, {L"Stop", L"停止"},
+        {L"Properties", L"属性"}, {L"Snapshot", L"截图"}, {L"Record...", L"录像..."},
+        {L"End recording", L"结束录像"}, {L"Audio:", L"音频："}, {L"Show menu", L"显示菜单"},
+        {L"Video codec:", L"视频编码器："}, {L"Codec properties", L"编码器属性"},
+        {L"Capture format", L"采集格式"}, {L"Preview format", L"预览格式"},
+        {L"Source format", L"源格式"}, {L"Audio from video device", L"来自视频设备的音频"},
+        {L"Exit full screen", L"退出全屏"}, {L"Audio", L"音频"}, {L"Video", L"视频"},
+        {L"PNG image", L"PNG 图片"}, {L"JPEG image", L"JPEG 图片"}, {L"Bitmap image", L"位图图片"},
+        {L"Image files", L"图片文件"}, {L"AVI video", L"AVI 视频"},
+        {L"Windows Media Video", L"Windows Media 视频"}, {L"H.265 MP4 video", L"H.265 MP4 视频"},
+        {L"Save recording", L"保存录像"}, {L"Choose snapshot file name", L"选择截图文件名"},
+        {L"Choose overlay image", L"选择叠加图片"},
+        {L"Enter a value between 0 and 86400 seconds.", L"请输入 0 到 86400 秒之间的数值。"},
+        {L"Recording time limit", L"录像时长限制"},
+        {L"Enter a value between 0 and 100 Mbps.", L"请输入 0 到 100 Mbps 之间的数值。"},
+        {L"H.265 video bitrate", L"H.265 视频码率"},
+        {L"Enter an interval between 1 and 86400 seconds.", L"请输入 1 到 86400 秒之间的间隔。"},
+        {L"Timed snapshots", L"定时截图"}, {L"Select a camera for every slot.", L"请为每个分屏槽位选择摄像头。"},
+        {L"Each slot must use a different camera.", L"每个槽位必须使用不同的摄像头。"},
+        {L"No video devices found", L"未找到视频设备"}, {L"Select a device and start preview", L"请选择设备并启动预览"},
+        {L"Unable to enumerate video devices", L"无法枚举视频设备"}, {L"Audio devices unavailable", L"音频设备不可用"},
+        {L"Video compressors unavailable", L"视频压缩器不可用"}, {L"Audio compressors unavailable", L"音频压缩器不可用"},
+        {L"Saved video and audio devices unavailable", L"已保存的视频和音频设备不可用"},
+        {L"Saved video device unavailable", L"已保存的视频设备不可用"},
+        {L"Saved audio device unavailable", L"已保存的音频设备不可用"},
+        {L"Capture state change in progress", L"正在切换采集状态"},
+        {L"End recording before refreshing devices", L"刷新设备前请先结束录像"},
+        {L"Select an audio device first", L"请先选择音频设备"},
+        {L"Select an audio device or None before recording", L"录像前请选择音频设备或“无”"},
+        {L"Device changed; start preview", L"设备已更改，请启动预览"}, {L"Preview running", L"预览运行中"},
+        {L"Preview stopped", L"预览已停止"}, {L"Preview paused", L"预览已暂停"},
+        {L"Recording saved; preview running", L"录像已保存，预览运行中"},
+        {L"Recording H.265 MP4 (video only)", L"正在录制 H.265 MP4（仅视频）"},
+        {L"Recording H.265 MP4 (video and audio)", L"正在录制 H.265 MP4（视频和音频）"},
+        {L"Recording WMV (video only)", L"正在录制 WMV（仅视频）"},
+        {L"Recording WMV (video and audio)", L"正在录制 WMV（视频和音频）"},
+        {L"Recording AVI (video only)", L"正在录制 AVI（仅视频）"},
+        {L"Recording AVI (video and audio)", L"正在录制 AVI（视频和音频）"},
+        {L"Recording ended; preview stopped", L"录像已结束，预览已停止"},
+        {L"Saving snapshot", L"正在保存截图"}, {L"Snapshot copied to clipboard", L"截图已复制到剪贴板"},
+        {L"Snapshot saved; settings could not be saved", L"截图已保存，但设置未能保存"},
+        {L"Snapshot file configured", L"截图文件已配置"}, {L"Snapshot folder not configured", L"截图文件夹未配置"},
+        {L"Video folder not configured", L"录像文件夹未配置"}, {L"Recording started; target could not be saved", L"录像已开始，但目标设置未能保存"},
+        {L"Recording state change in progress", L"正在切换录像状态"}, {L"Recording time limit reached; saved", L"达到录像时长限制，文件已保存"},
+        {L"Audio compression off", L"音频压缩已关闭"}, {L"Audio compressor selected", L"已选择音频压缩器"},
+        {L"Audio input updated", L"音频输入已更新"}, {L"Audio monitoring on", L"音频监听已开启"},
+        {L"Audio monitoring off", L"音频监听已关闭"}, {L"Audio monitoring is off", L"音频监听未开启"},
+        {L"Mute monitor", L"静音监听"}, {L"Audio monitor muted", L"音频监听已静音"},
+        {L"Brightness", L"亮度"}, {L"Contrast", L"对比度"}, {L"Hue", L"色调"},
+        {L"Saturation", L"饱和度"}, {L"Sharpness", L"锐度"}, {L"Gamma", L"伽马"},
+        {L"Color enable", L"颜色启用"}, {L"White balance", L"白平衡"},
+        {L"Backlight compensation", L"背光补偿"}, {L"Gain", L"增益"},
+        {L"Pan", L"水平转动"}, {L"Tilt", L"垂直转动"}, {L"Roll", L"滚转"},
+        {L"Zoom", L"缩放"}, {L"Exposure", L"曝光"}, {L"Iris", L"光圈"}, {L"Focus", L"焦距"},
+        {L"Manual range unavailable", L"手动范围不可用"}, {L"Property unavailable", L"参数不可用"},
+        {L"Setting rejected", L"设置被拒绝"},
+        {L"Device settings could not be loaded", L"无法加载设备设置"}, {L"Device settings could not be saved", L"无法保存设备设置"},
+        {L"Snapshot settings could not be loaded", L"无法加载截图设置"}, {L"Snapshot timestamp setting could not be loaded", L"无法加载截图时间戳设置"},
+        {L"Recording settings could not be loaded", L"无法加载录像设置"}, {L"Recording settings could not be saved", L"无法保存录像设置"},
+        {L"Still settings could not be loaded", L"无法加载 Still 截图设置"}, {L"Still settings could not be saved", L"无法保存 Still 截图设置"},
+        {L"Recording target could not be loaded", L"无法加载录像保存位置"}, {L"View settings could not be loaded", L"无法加载视图设置"},
+        {L"View settings could not be saved", L"无法保存视图设置"}, {L"Renderer settings could not be loaded", L"无法加载渲染器设置"},
+        {L"Camera control memory could not be loaded", L"无法加载摄像头参数记忆设置"},
+        {L"Camera control memory could not be saved", L"无法保存摄像头参数记忆设置"},
+        {L"Agent interface unavailable", L"Agent 接口不可用"}, {L"Capture event monitoring unavailable", L"采集事件监测不可用"},
+        {L"Waiting for automatic snapshot", L"正在等待自动截图"}, {L"Automatic recording started", L"自动录像已开始"},
+        {L"Camera button listener stopped: capture session changed", L"采集会话已变化，摄像头按钮监听已停止"},
+        {L"Camera button listener stopped", L"摄像头按钮监听已停止"}, {L"Camera button listener active", L"摄像头按钮监听中"},
+        {L"Camera button listener unavailable in current state", L"当前状态无法监听摄像头按钮"},
+        {L"Camera button setting could not be saved", L"无法保存摄像头按钮设置"},
+        {L"Camera button enabled for recording", L"录像时已启用摄像头按钮"}, {L"Camera button disabled for recording", L"录像时已禁用摄像头按钮"},
+        {L"Stop recording or listener before changing camera button mode", L"更改摄像头按钮模式前请先停止录像或监听"},
+        {L"Camera snapshot copied", L"摄像头截图已复制"}, {L"Still snapshot copied", L"Still 截图已复制"},
+        {L"Saving still snapshot", L"正在保存 Still 截图"}, {L"Capturing still snapshot", L"正在采集 Still 截图"},
+        {L"Still snapshot in progress", L"Still 截图正在进行"}, {L"Still snapshot unavailable in current state", L"当前状态无法进行 Still 截图"},
+        {L"Still pin is reserved for camera button events", L"Still 引脚已用于摄像头按钮事件"},
+        {L"Timed snapshots stopped: capture session changed", L"采集会话已变化，定时截图已停止"},
+        {L"Timed snapshot copied", L"定时截图已复制"}, {L"Timed snapshots running", L"定时截图进行中"},
+        {L"Timed snapshots stopped", L"定时截图已停止"}, {L"Timed snapshots stopped; finishing current file", L"定时截图已停止，正在完成当前文件"},
+        {L"Timed snapshots already running", L"定时截图已在运行"}, {L"Start preview before timed snapshots", L"定时截图前请先启动预览"},
+        {L"Stop snapshots before changing source", L"更改来源前请先停止截图"}, {L"Timed snapshots use still pin", L"定时截图使用 Still 引脚"},
+        {L"Timed snapshots use video frames", L"定时截图使用视频帧"}, {L"Still capture enabled for recording", L"录像时 Still 截图已启用"},
+        {L"Still capture disabled for recording", L"录像时 Still 截图已禁用"},
+        {L"Start camera button listener before timed still snapshots", L"定时 Still 截图前请先启动摄像头按钮监听"},
+        {L"End recording before changing still capture", L"更改 Still 截图前请先结束录像"},
+        {L"End recording before changing AVI master stream", L"更改 AVI 主流前请先结束录像"},
+        {L"AVI master selected; settings could not be saved", L"已选择 AVI 主流，但无法保存设置"}, {L"AVI master stream selected", L"已选择 AVI 主流"},
+        {L"End recording before changing audio codec", L"更改音频编码器前请先结束录像"},
+        {L"End recording before changing codec", L"更改编码器前请先结束录像"},
+        {L"End recording before changing audio", L"更改音频前请先结束录像"},
+        {L"End recording before changing devices", L"更改设备前请先结束录像"},
+        {L"End recording before restarting preview", L"重新启动预览前请先结束录像"},
+        {L"End recording before changing the time limit", L"更改录像时长限制前请先结束录像"},
+        {L"End recording before changing the bitrate", L"更改码率前请先结束录像"},
+        {L"Turn off audio monitoring before changing audio", L"更改音频前请先关闭音频监听"},
+        {L"Video device audio stream unavailable", L"视频设备的音频流不可用"}, {L"Monitor volume unavailable", L"监听音量不可用"},
+        {L"Recording time limit unavailable", L"录像时长限制不可用"}, {L"H.265 bitrate unavailable", L"H.265 码率不可用"},
+        {L"Snapshot timestamp setting could not be saved", L"无法保存截图时间戳设置"},
+        {L"Snapshot timestamp on", L"截图时间戳已开启"}, {L"Snapshot timestamp off", L"截图时间戳已关闭"},
+        {L"Preview stopped; camera controls could not be saved", L"预览已停止，无法保存摄像头参数"},
+        {L"Preview stopped; some camera controls were not saved", L"预览已停止，部分摄像头参数未保存"},
+        {L"WMV and H.265 require source video and uncompressed audio codec selection", L"WMV 和 H.265 需要选择源视频格式和未压缩音频"},
+        {L"Encoder unavailable; select another recording format", L"编码器不可用，请选择其他录像格式"},
+        {L"Capture or AVI master stream unavailable; file may remain", L"采集流或 AVI 主流不可用，文件可能保留"},
+        {L"Stop preview before changing the renderer", L"更改渲染器前请先停止预览"},
+        {L"Renderer setting could not be saved", L"无法保存渲染器设置"}, {L"VMR9 windowless selected", L"已选择 VMR9 无窗口渲染"},
+        {L"Default renderer selected", L"已选择默认渲染器"}, {L"Crosshair on", L"十字线已开启"}, {L"Crosshair off", L"十字线已关闭"},
+        {L"Crosshair setting could not be saved", L"无法保存十字线设置"}, {L"Preview window sized to video", L"预览窗口已调整为视频尺寸"},
+        {L"Selected display unavailable; using current display", L"所选显示器不可用，使用当前显示器"},
+        {L"Selected display is no longer available", L"所选显示器已不可用"}, {L"Full screen display selected", L"已选择全屏显示器"},
+        {L"Full screen uses current display", L"全屏使用当前显示器"}, {L"Display selected; view settings could not be saved", L"已选择显示器，但无法保存视图设置"},
+        {L"Snapshot configured; settings could not be saved", L"截图已配置，但无法保存设置"},
+        {L"Camera control memory on", L"摄像头参数记忆已开启"}, {L"Camera control memory off", L"摄像头参数记忆已关闭"},
+        {L"Split preview stopped", L"分屏预览已停止"}, {L"Split preview stopped: frame unavailable", L"分屏预览已停止：帧不可用"},
+        {L"Split preview stopped: camera error", L"分屏预览已停止：摄像头错误"},
+        {L"Stop split preview before starting single preview", L"启动单路预览前请先停止分屏预览"},
+        {L"Stop split preview before configuring cameras", L"配置摄像头前请先停止分屏预览"},
+        {L"Split preview started (%u cameras)", L"分屏预览已启动（%u 路摄像头）"},
+        {L"Always on top could not be changed", L"无法更改置顶设置"},
+        {L"Preview running; camera control restore failed", L"预览运行中，但摄像头参数恢复失败"},
+        {L"Device orientation changed", L"设备方向已更改"},
+        {L"Device orientation unavailable (0x%08lX)", L"设备方向不可用（0x%08lX）"},
+        {L"About TYcapture-AI", L"关于 TYcapture-AI"},
+        {L"TYcapture-AI\nWindows video capture and local Agent interface\nDevelopment build", L"TYcapture-AI\nWindows 视频采集与本机 Agent 接口\n开发版本"},
+        {L"REC 00:00:00", L"录像 00:00:00"},
+        {L"Recording format:", L"录像格式："},
+        {L"H.265 MP4 (recommended)", L"H.265 MP4（推荐）"},
+        {L"AVI video compressor", L"AVI 视频压缩器"},
+        {L"Source format (no compression)", L"源格式（不压缩）"},
+        {L"Codec properties...", L"编码器属性..."},
+        {L"Minimal mode (video only)	Ctrl+M", L"最小模式（仅画面）	Ctrl+M"},
+        {L"Minimal mode (video only)", L"最小模式（仅画面）"},
+        {L"Exit minimal mode	Esc", L"退出最小模式	Esc"},
+        {L"Video compressor selected", L"已选择视频压缩器"}
+    };
+    for (const auto& pair : translations) {
+        if (std::wcscmp(text, pair.source) == 0) return pair.chinese;
+    }
+    static constexpr UiTextPair error_prefixes[] = {
+        {L"Preview interrupted (", L"预览中断（"}, {L"Preview failed (", L"预览失败（"},
+        {L"Preview unavailable (", L"预览不可用（"}, {L"Split preview unavailable (", L"分屏预览不可用（"},
+        {L"Split setup unavailable (", L"分屏配置不可用（"}, {L"Snapshot failed (", L"截图失败（"},
+        {L"Recording failed (", L"录像失败（"}, {L"Device properties unavailable (", L"设备属性不可用（"},
+        {L"Codec properties unavailable (", L"编码器属性不可用（"}, {L"Format properties unavailable (", L"格式属性不可用（"},
+        {L"Image controls unavailable (", L"图像控制不可用（"}, {L"Still snapshot unavailable (", L"Still 截图不可用（"},
+        {L"Timed snapshots unavailable (", L"定时截图不可用（"}, {L"Audio input switch failed (", L"音频输入切换失败（"},
+        {L"Automatic capture failed (", L"自动采集失败（"}, {L"Camera button listener stopped (", L"摄像头按钮监听已停止（"},
+        {L"Camera button listener stop failed (", L"停止摄像头按钮监听失败（"}, {L"Camera button listener unavailable (", L"摄像头按钮监听不可用（"},
+        {L"Camera snapshot save failed (", L"保存摄像头截图失败（"}, {L"Snapshot save failed (", L"保存截图失败（"},
+        {L"Still snapshot failed (", L"Still 截图失败（"}, {L"Still snapshot save failed (", L"保存 Still 截图失败（"},
+        {L"Timed still snapshot failed (", L"定时 Still 截图失败（"}, {L"Timed snapshots stopped (", L"定时截图已停止（"},
+        {L"Recording interrupted; file may be incomplete (", L"录像中断，文件可能不完整（"},
+        {L"Cannot open folder (", L"无法打开文件夹（"}, {L"Cannot open user guide (", L"无法打开用户手册（"},
+        {L"Crosshair unavailable (", L"十字线不可用（"}, {L"Preview size unavailable (", L"预览大小不可用（"},
+        {L"Preview zoom unavailable (", L"预览缩放不可用（"}, {L"Preview pause unavailable (", L"预览暂停不可用（"},
+        {L"Audio properties unavailable (", L"音频属性不可用（"}, {L"Audio codec properties unavailable (", L"音频编码器属性不可用（"},
+        {L"Audio monitor unavailable (", L"音频监听不可用（"}, {L"Snapshot setup failed (", L"截图设置失败（"}
+    };
+    for (const auto& pair : error_prefixes) {
+        const size_t length = std::wcslen(pair.source);
+        if (std::wcsncmp(text, pair.source, length) == 0) {
+            thread_local std::wstring error;
+            error = pair.chinese;
+            error.append(text + length);
+            if (!error.empty() && error.back() == L')') error.back() = L'）';
+            return error.c_str();
+        }
+    }
+    if (std::wcsncmp(text, L"REC ", 4) == 0) {
+        thread_local std::wstring recording;
+        recording = L"录像 ";
+        recording.append(text + 4);
+        return recording.c_str();
+    }
+    return text;
+}
+
+}

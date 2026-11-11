@@ -1,0 +1,57 @@
+#pragma once
+
+#include "split_frame_assembler.h"
+#include "split_frame_hub.h"
+#include <array>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace tycapture {
+
+// Per-slot state of one split source, reported to the agent interface.
+struct SplitSlotStatus {
+    unsigned int slot = 0;
+    std::wstring device_id;
+    unsigned int zoom_percent = 100;
+    bool mirror = false;
+    bool driver_zoom = false;
+    long driver_zoom_value = 0;
+};
+
+// All methods must be called on the window-owning thread.
+class SplitCapture {
+public:
+    ~SplitCapture();
+    SplitCapture() = default;
+    SplitCapture(const SplitCapture&) = delete;
+    SplitCapture& operator=(const SplitCapture&) = delete;
+    HRESULT start(const std::vector<std::wstring>& device_ids, unsigned int slots,
+                  unsigned int width, unsigned int height, HWND parent);
+    void stop();
+    HRESULT refresh(std::uint64_t session, std::uint64_t max_age_ms);
+    HRESULT get_frame(std::uint64_t session, std::uint64_t max_age_ms,
+                      std::uint64_t after_sequence, VideoFrame& output) const;
+    HRESULT adjust_zoom(unsigned int slot, int direction, bool& driver, unsigned int& percent, VideoControl& control);
+    // Per-slot normalized [0,1] focus point driven by the mouse position.
+    void set_zoom_focus(unsigned int slot, double focus_x, double focus_y);
+    HRESULT set_mirror(unsigned int slot, bool enabled);
+    bool slot_status(unsigned int slot, SplitSlotStatus& status) const;
+    bool mirror(unsigned int slot) const { return slot < slots_ && mirrors_[slot]; }
+    bool has_source(unsigned int slot) const { return slot < slots_ && sources_[slot] != nullptr; }
+    unsigned int slots() const { return slots_; }
+    bool running() const { return session_ != 0; }
+    std::uint64_t session_id() const { return session_; }
+private:
+    std::array<std::unique_ptr<Preview>, 4> sources_;
+    std::array<HWND, 4> hosts_{};
+    SplitFrameAssembler assembler_;
+    SplitFrameHub hub_;
+    std::array<unsigned int, 4> zoom_percent_{{100, 100, 100, 100}};
+    std::array<double, 4> focus_x_{{0.5, 0.5, 0.5, 0.5}};
+    std::array<double, 4> focus_y_{{0.5, 0.5, 0.5, 0.5}};
+    std::array<bool, 4> mirrors_{{false, false, false, false}};
+    unsigned int slots_ = 0;
+    std::uint64_t session_ = 0, counter_ = 0, published_sequence_ = 0;
+};
+}

@@ -1,0 +1,62 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TYcapture-AI 使用说明</title>
+<style>
+body{font:16px/1.65 "Microsoft YaHei UI",sans-serif;color:#202724;background:#f6f8f7;margin:0}
+main{max-width:900px;margin:auto;padding:24px 24px 64px}h1{font-size:28px}h2{font-size:20px;margin-top:32px;border-bottom:1px solid #bdcbc5;padding-bottom:6px}code{font-family:Consolas,monospace;background:#e8efeb;padding:2px 4px;overflow-wrap:anywhere}li{margin:6px 0}a{color:#075e5b}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;text-align:left;border-bottom:1px solid #d2dcd7}th{background:#e8efeb}@media(max-width:520px){main{padding:16px}table{font-size:14px}}
+</style>
+</head>
+<body><main>
+<h1>TYcapture-AI 使用说明</h1>
+<p>当前为开发版本，默认中文界面，支持内置及 USB 摄像头。设备功能取决于 Windows 驱动和设备提供的 DirectShow 接口。</p>
+<h2>启动与内置文档</h2>
+<p>只需复制 <code>TYcapture-AI-0.1.22.exe</code> 即可运行，无需附带帮助文档。使用说明、更新历史和带截图的 PDF 用户手册均内置于 EXE，首次打开时释放到当前用户本地应用数据的版本目录。<strong>帮助 &gt; 使用说明</strong> 或 <strong>F1</strong> 打开本 HTML；<strong>帮助 &gt; 用户手册（PDF）</strong> 打开内置 PDF。Word 手册作为独立可编辑文档随完整包提供，不内置于 EXE。</p>
+<h2>预览与设备</h2>
+<ol>
+<li>连接 USB 摄像头或使用内置摄像头时，程序启动后自动出画；在设备列表切换摄像头或点击 <strong>刷新</strong> 后同样自动预览，界面不再提供独立的预览按钮，需要停止时点击 <strong>停止</strong>。未枚举到摄像头时状态栏提示检查连接并刷新。</li>
+<li>点击 <strong>属性</strong> 打开摄像头驱动属性页，设置驱动支持的分辨率、帧率和输入；可用页面取决于设备。音频设备选择 <strong>无</strong> 时不录音。</li>
+<li><strong>视图 &gt; 图像控制</strong> 可读取和调整驱动支持的亮度、对比度等参数；可用范围、自动模式及生效时间由设备决定。</li>
+<li><strong>视图 &gt; 记住摄像头参数</strong> 默认关闭；开启后停止预览时保存当前设备可校验的控制值，下次启动同一设备时恢复。驱动拒绝或范围不合法时可能跳过部分属性；自动模式下实际值由设备决定。</li>
+<li>预览可以暂停或缩放。暂停只冻结显示，采集、录像和 Agent 取帧继续。</li>
+<li>在单路预览画面内滚动鼠标滑轮可缩放画面，缩放始终以鼠标指针位置为焦点：移动鼠标即实时改变焦点，滚轮以当前指针位置为中心裁剪放大或缩小（100%–400%，每格 25%），状态栏显示百分比。该缩放为软件裁剪，预览、普通截图、Agent 取帧和 H.265 录像应用同一焦点和比例；摄像头驱动的 Zoom 接口仍保留给 Agent 控制命令，滚轮不再调用驱动，因为硬件变焦只能以镜头光心为中心、无法跟随鼠标位置。AVI/WMV 录像仍使用原始采集画面。<strong>视图 &gt; 设备方向</strong>提供驱动支持的镜像或垂直翻转，另提供软件水平镜像。软件镜像适用于单路预览、普通截图、Agent 取帧和 H.265 录像；AVI/WMV 不应用该软件镜像。默认画面方向取决于设备和驱动。</li>
+<li>先停止单路预览，再使用“视图”菜单的分屏配置选择 2 路或 4 路摄像头，支持内置摄像头和 USB 摄像头混用。分屏预览、Agent 和 H.265 录像使用同一合成画面；录像可选择一个音频输入。鼠标位于某个画面时滚动滑轮，仅以指针位置为焦点缩放该路（软件裁剪，每路独立焦点），移动鼠标实时改变焦点；状态栏显示路数与百分比。在“视图 &gt; 设备方向”中可分别切换各路水平镜像，停止分屏后恢复关闭。</li>
+</ol>
+<h2>录像</h2>
+<p>主界面第三行的 <strong>录像格式</strong> 下拉选择容器与编码：<strong>H.265 MP4（推荐）</strong>、WMV 或 AVI，默认 H.265 MP4。点击 <strong>录像...</strong> 后保存对话框的文件类型与该下拉联动，也可在对话框中临时更改；文件不会覆盖已有文件，结束时点击 <strong>结束录像</strong>。H.265 码率可在 <strong>采集 &gt; H.265 码率</strong> 设置，0 为自动，1 至 100 为 Mbps。</p>
+<p>录制中，普通窗口底部状态区显示闪动红点，每 0.5 秒切换亮灭，同时保留录制时长和文件大小；结束录像后红点消失。最小模式和全屏模式隐藏该录像状态区。</p>
+<p>录像帧率取决于摄像头硬件与驱动提供的模式、分辨率、USB 带宽及编码性能。50/60Hz 防闪烁与录像 fps 不同。当前测试的两台摄像头最高均为 30fps；分屏录像目前固定约 30fps。</p>
+<p>仅 AVI 支持传统 VFW 视频压缩器，在 <strong>采集 &gt; AVI 视频压缩器</strong> 中选择“源格式（不压缩）”或系统已安装的压缩器，并可在同一菜单打开压缩器属性；选择 WMV 或 H.265 时自动使用源视频，该子菜单的压缩器不参与编码。分屏录像只支持 H.265 MP4。</p>
+<p>H.265 编码器及播放解码器的可用性取决于系统。图像质量与码率、设备、场景和编码器相关；实际音画同步及长时间录像尚需在目标设备上验证。</p>
+<h2>截图</h2>
+<p>点击 <strong>截图</strong> 保存编号图片。分屏预览时保存的是合成画面，单路预览时保存应用当前软件缩放与镜像后的采集画面；暂停预览时截图仍获取实时采集帧。可在“采集”菜单配置图片路径、剪贴板目标和定时截图。支持 Still 引脚的设备可选择 Still 截图；设备不支持时操作会报错。使用相机按钮监听时，定时 Still 与按钮事件共用监听时选定的目标。</p>
+<p><strong>采集 &gt; 为截图添加时间戳</strong> 默认关闭；开启后截图左下角显示帧到达程序时的本地日期和时间。该时间不是相机曝光时间，录像和 Agent 帧不会添加时间戳。</p>
+<h2>显示</h2>
+<p>视图菜单提供比例、全屏、置顶、设备翻转、预览缩放和 <strong>最小模式（仅画面）</strong>。最小模式（Ctrl+M）隐藏标题栏、边框、菜单和全部控件，勾选“保持比例”时，进入后窗口自动吸附为当前画面的精确宽高比（例如 16:9），消除窗口等比留边及整数取整造成的黑边；视频内容自身的黑色区域仍保留。在最小模式画面内按住鼠标左键拖动可移动整个窗口；拖动窗口边缘或四角可调整大小，最小尺寸为 160×90 像素。“保持比例”默认勾选，进入及调整尺寸时保持画面比例；取消后可独立调整宽度和高度。普通窗口最小宽度为 820 像素，用于容纳控件，与保持比例无关。窗口仍无可见边框，滚轮继续以鼠标位置为焦点缩放画面，可配合 F12 置顶使用。在画面上单击右键可使用退出最小模式、置顶、暂停、录像和截图菜单，按 Esc 也可退出。</p>
+<p>停止预览后可选择 <strong>VMR9 windowless preview</strong>；该模式提供十字线。VMR9 不可用时可停止预览并切回默认渲染器。十字线只设计为预览叠加，实际显示效果与兼容性仍需在目标系统验证。</p>
+<p>图片和视频叠加暂不属于第一阶段功能。</p>
+<h2>本机 Agent 接口</h2>
+<p>运行中的每个进程提供命名管道 <code>\\.\pipe\TYcapture-AI-v1-&lt;进程ID&gt;</code>。每次连接发送一行 ASCII 命令，以换行结束；读取完整响应后发送 <code>ACK\n</code>。接口只接受本机同一 Windows 用户及系统账户。</p>
+<p>常用命令包括 <code>STATUS</code>、<code>DEVICES</code>、<code>DEVICE</code>、<code>SPLIT</code>（分屏槽位状态，只读）、<code>CONTROL GET &lt;session&gt; brightness</code>、<code>CONTROL SET &lt;session&gt; brightness 128 manual</code> 和 <code>FRAME PNG 2000 &lt;session&gt;</code>。帧、设备列表等响应包含 <code>length</code>，首行后紧跟相应长度的数据。</p>
+<p>分屏预览期间 <code>STATUS</code> 额外返回 <code>split=1</code>、<code>slots</code> 和分屏会话号；<code>SPLIT</code> 返回每个槽位的设备、软件缩放比例、镜像开关和驱动缩放值，非分屏状态返回错误。</p>
+<p>建议使用会话号防止控制旧设备。参数设置后的下一帧不一定已经反映驱动变化。完整命令、响应字段、错误与验证范围见项目中的 <code>TYcapture-AI-Agent接口.md</code>。</p>
+<h2>调试</h2>
+<p>启动时使用 <code>TYcapture-AI-0.1.22.exe /debug</code> 可将当前 DirectShow 采集图注册到 Windows Running Object Table，供兼容的图调试工具连接。停止预览或关闭程序时撤销注册；图重建后重新注册。注册失败时预览启动会报错。微软文档指出 Windows Vista 及以后使用 GraphEdit 连接远程图需要注册 Windows SDK 的 <code>proppage.dll</code>；本机 GraphEdit 连接尚未验证。调试模式可能允许其他程序查看或控制采集图。</p>
+<h2>快捷键</h2>
+<table><thead><tr><th>按键</th><th>操作</th></tr></thead><tbody>
+<tr><td>Enter / Ctrl+L</td><td>截图</td></tr><tr><td>Ctrl+C</td><td>开始录像</td></tr><tr><td>Esc</td><td>停止录像，或退出全屏 / 最小模式</td></tr>
+<tr><td>F1</td><td>打开内置使用说明</td></tr>
+<tr><td>Ctrl+M</td><td>进入或退出最小模式（仅画面）</td></tr><tr><td>空格</td><td>暂停或恢复预览显示</td></tr><tr><td>Ctrl+Z</td><td>切换预览缩放</td></tr><tr><td>Alt+Enter</td><td>全屏</td></tr><tr><td>F11 / F12</td><td>隐藏菜单 / 置顶</td></tr><tr><td>F9 / F10</td><td>降低 / 提高应用内监听音量</td></tr>
+</tbody></table>
+<section id="version-history">
+<h2>版本与更新历史</h2>
+<p>当前软件版本为 <strong>0.1.22</strong>，发布日期 <strong>2026-11-10</strong>；Windows 文件及产品版本为 <strong>0.1.22.0</strong>。</p>
+<p>“关于”页仅显示版本号和意见反馈邮箱 <a href="mailto:13417122@qq.com">13417122@qq.com</a>；点击邮箱调用系统默认邮件客户端。</p>
+<p>0.1.22 专测最小模式交互及独立 EXE 的文档访问，具体结果见同版测试说明；历史 v20 的录像实机记录不代表本版已完成录像全量复测。</p>
+<p>更新历史见 <a href="CHANGELOG.md">CHANGELOG.md</a>；带截图的操作说明见 <a href="TYcapture-AI-一期用户手册.pdf">PDF 用户手册</a>。两者均内置于 EXE，完整包也提供独立文档。</p>
+<p>软件更新时同步更新手册，软件与手册版本一致，功能和操作说明同步；界面变化时更新截图并复查排版。当前手册沿用的历史截图均在图注标明版本来源。</p>
+<p><code>release</code> 仅保留最新版本的解压文件夹与同版 ZIP，历史版本仅保留 ZIP。历史目录与既有 ZIP 内容不同时，先补充独立归档并核对，禁止覆盖旧 ZIP。</p>
+</section>
+</main></body></html>

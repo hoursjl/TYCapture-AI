@@ -1,0 +1,19 @@
+# Local test data and build outputs.
+/test-temp/
+/build/
+*.obj
+*.pdb
+*.ilk
+*.res
+*.log
+*.bak
+*.bak-*
+
+# Keep only the current release ZIP in the initial source history.
+/release/*
+!/release/TYcapture-AI-v0.1.22-20261110.zip
+
+# Unselected icon drafts and one-off generation scripts.
+/assets/icons/*
+!/assets/icons/icon-b-aperture.ico
+!/assets/icons/icon-b-aperture.png
