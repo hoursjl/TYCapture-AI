@@ -1,0 +1,12 @@
+#include <windows.h>
+#include "resource.h"
+
+IDR_AI_ENCODER RCDATA "../assets/ai/mobile_sam_image_encoder.onnx"
+IDR_AI_DECODER RCDATA "../assets/ai/sam_mask_decoder_multi.onnx"
+IDR_AI_RUNTIME RCDATA "../assets/ai/onnxruntime.dll"
+IDR_AI_PROVIDERS RCDATA "../assets/ai/onnxruntime_providers_shared.dll"
+IDR_AI_MSVCP RCDATA "../assets/ai/msvcp140.dll"
+IDR_AI_MSVCP1 RCDATA "../assets/ai/msvcp140_1.dll"
+IDR_AI_VCRUNTIME RCDATA "../assets/ai/vcruntime140.dll"
+IDR_AI_VCRUNTIME1 RCDATA "../assets/ai/vcruntime140_1.dll"
+IDR_AI_NOTICES RCDATA "../assets/ai/THIRD-PARTY-NOTICES.txt"

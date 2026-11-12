@@ -243,6 +243,7 @@ tycapture::FocusTarget focus_target;
 tycapture::FocusSelection focus_selection;
 tycapture::CandidateSelection candidate_selection;
 std::unique_ptr<tycapture::FocusCandidateWorker> candidate_worker;
+std::wstring candidate_previous_status, candidate_progress_text;
 tycapture::FocusTargetSnapshot focus_selection_base;
 tycapture::SplitCapture split_capture;
 tycapture::SplitHevcRecording split_recorder;
@@ -1392,6 +1393,9 @@ void cancel_focus_candidates(HWND) {
     if (!candidate_selection.active()) return;
     candidate_selection.cancel();
     if (candidate_worker) candidate_worker->cancel();
+    SetWindowTextW(status,candidate_previous_status.c_str());
+    candidate_previous_status.clear();
+    candidate_progress_text.clear();
     if (preview.running()) preview.set_software_presentation(focus_selection.armed() || focus_target.snapshot().active);
     InvalidateRect(display,nullptr,FALSE);
 }
@@ -1409,12 +1413,30 @@ bool focus_candidates_current() {
     return frame && width==frame->width && height==frame->height;
 }
 
+void update_focus_candidate_progress() {
+    if (!candidate_worker || !candidate_selection.pending()) return;
+    tycapture::CandidateProgress progress;
+    if (!candidate_worker->progress(progress) || progress.generation!=candidate_selection.input().generation ||
+        !progress.total_regions) return;
+    const unsigned source=(std::min)(progress.completed_regions+1,progress.total_regions);
+    wchar_t text[128];
+    swprintf_s(text,L"正在分析主体候选：来源 %u/%u；Esc 取消",source,progress.total_regions);
+    // Update only the current generation and only when the displayed source changes.
+    if (candidate_progress_text==text) return;
+    candidate_progress_text=text;
+    SetWindowTextW(status,text);
+    InvalidateRect(display,nullptr,FALSE);
+}
+
 HRESULT begin_focus_candidates(HWND hwnd) {
     if (!preview.running() && !split_preview_active) return VFW_E_NOT_CONNECTED;
     if (!split_preview_active && preview.preview_paused()) return VFW_E_WRONG_STATE;
     finish_minimal_pointer(hwnd);
     cancel_focus_candidates(hwnd);
     cancel_focus_selection(hwnd);
+    wchar_t previous_status[1024]{};
+    GetWindowTextW(status,previous_status,static_cast<int>(std::size(previous_status)));
+    candidate_previous_status=previous_status;
     try {
         if (split_preview_active) {
             const HRESULT hr=split_capture.refresh(split_capture.session_id(),2000);
@@ -1458,7 +1480,7 @@ HRESULT begin_focus_candidates(HWND hwnd) {
     } catch (const std::bad_alloc&) { cancel_focus_candidates(hwnd); return E_OUTOFMEMORY; }
       catch (...) { cancel_focus_candidates(hwnd); return E_FAIL; }
     SetFocus(hwnd);
-    SetWindowTextW(status,L"正在查找候选区域；Esc 取消，原焦点目标保持有效");
+    update_focus_candidate_progress();
     InvalidateRect(display,nullptr,FALSE);
     return S_OK;
 }
@@ -1466,20 +1488,23 @@ HRESULT begin_focus_candidates(HWND hwnd) {
 void poll_focus_candidates(HWND hwnd) {
     if (!candidate_worker) return;
     tycapture::CandidateResult result;
-    if (!candidate_worker->poll(result)) return;
+    if (!candidate_worker->poll(result)) { update_focus_candidate_progress(); return; }
     if (!candidate_selection.active() || result.generation!=candidate_selection.input().generation) return;
     if (!focus_candidates_current()) { sync_focus_target(hwnd); cancel_focus_candidates(hwnd); return; }
     if (!candidate_selection.accept(std::move(result))) return;
     const HRESULT hr=candidate_selection.result().hr;
     if (FAILED(hr)) {
         cancel_focus_candidates(hwnd);
-        wchar_t text[128]; swprintf_s(text,L"候选区域分析失败（0x%08lX）；可手动框选",static_cast<unsigned long>(hr));
+        wchar_t text[128];
+        swprintf_s(text,hr==HRESULT_FROM_WIN32(ERROR_TIMEOUT) ?
+            L"主体候选分析超时（0x%08lX）；可按 Ctrl+R 手动框选" :
+            L"主体候选分析不可用（0x%08lX）；可按 Ctrl+R 手动框选",static_cast<unsigned long>(hr));
         SetWindowTextW(status,text);
     } else if (candidate_selection.result().candidates.empty()) {
         cancel_focus_candidates(hwnd);
-        SetWindowTextW(status,L"未找到明显候选区域；可按 Ctrl+R 手动框选");
+        SetWindowTextW(status,L"未找到可信主体候选；可按 Ctrl+R 手动框选");
     } else {
-        SetWindowTextW(status,L"点击候选框或按 1/2/3 确认；Enter 选择首项；Esc 取消");
+        SetWindowTextW(status,L"候选可能有误，请确认；点击或按 1/2/3，Enter 首项，Esc 取消");
         InvalidateRect(display,nullptr,FALSE);
     }
 }
@@ -1497,7 +1522,12 @@ void choose_focus_candidate(HWND hwnd,size_t index) {
 bool candidate_pointer_message(HWND hwnd,const MSG& message) {
     if (!candidate_selection.active()) return false;
     if (message.message==WM_KEYDOWN) {
-        if (message.wParam==VK_ESCAPE) { cancel_focus_candidates(hwnd); SetWindowTextW(status,L"已取消候选区域选择"); return true; }
+        if (message.wParam==VK_ESCAPE) {
+            cancel_focus_candidates(hwnd);
+            SetWindowTextW(status,focus_target.snapshot().active ?
+                L"已取消主体候选选择，原焦点目标保持有效" : L"已取消主体候选选择");
+            return true;
+        }
         if (message.wParam==VK_RETURN || (message.wParam>='1' && message.wParam<='3') ||
             (message.wParam>=VK_NUMPAD1 && message.wParam<=VK_NUMPAD3)) {
             const size_t index=message.wParam==VK_RETURN ? 0 : message.wParam>=VK_NUMPAD1 ? message.wParam-VK_NUMPAD1 : message.wParam-'1';
@@ -2277,7 +2307,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                 wchar_t number[4]; swprintf_s(number,L"%u",static_cast<unsigned int>(i+1));
                 TextOutW(item->hDC,x+4,y+4,number,1);
             }
-            const wchar_t* hint=candidate_selection.pending() ? L"正在查找候选区域 / Esc 取消" : L"点击候选框或按 1/2/3 / Enter 首项 / Esc 取消";
+            const wchar_t* hint=candidate_selection.pending() ? candidate_progress_text.c_str() : L"候选可能有误 / 点击或按 1/2/3 / Enter 首项 / Esc 取消";
             TextOutW(item->hDC,rect.left+8,rect.top+8,hint,lstrlenW(hint));
             return TRUE;
         }

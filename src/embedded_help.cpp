@@ -110,7 +110,8 @@ HRESULT embedded_help_path(bool pdf, std::wstring& path) {
         HelpResource resources[] = {
             { IDR_HELP_HTML, L"TYcapture-AI-Help.html" },
             { IDR_HELP_PDF, L"TYcapture-AI-\x4e00\x671f\x7528\x6237\x624b\x518c.pdf" },
-            { IDR_HELP_CHANGELOG, L"CHANGELOG.md" }
+            { IDR_HELP_CHANGELOG, L"CHANGELOG.md" },
+            { IDR_AI_NOTICES, L"THIRD-PARTY-NOTICES.txt" }
         };
         const HMODULE module = GetModuleHandleW(nullptr);
         if (!module) return win32_failure();

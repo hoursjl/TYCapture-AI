@@ -1,0 +1,26 @@
+Microsoft Visual C++ Runtime redistribution notice
+
+Bundled unmodified x64 binaries: msvcp140.dll, msvcp140_1.dll,
+vcruntime140.dll, vcruntime140_1.dll.
+Source: Visual Studio 2022 Build Tools VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT.
+Copyright and other embedded binary notices remain unmodified.
+
+Official redistribution list, retrieved 2026-11-11:
+https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution
+https://aka.ms/vs/17/redist.txt
+
+The official Visual C++ Runtime Files section states:
+"Subject to the License Terms for the software, you may copy and distribute
+with your program any of the files within the following folder and its
+subfolders except as noted below. You may not modify these files."
+Listed directory: [VisualStudioFolder]\VC\redist
+
+"Distribution of the Visual C++ Runtime Redistributable package, merge modules,
+and individual binaries obtained from those pages is limited to licensed
+Visual Studio users and is subject to its license terms."
+
+This notice records the source and official redistribution conditions; it does
+not replace Microsoft's applicable license terms or establish the distributor's
+Visual Studio license entitlement.
+Visual Studio 2022 Build Tools terms:
+https://visualstudio.microsoft.com/license-terms/vs2022-ga-diagnosticbuildtools/

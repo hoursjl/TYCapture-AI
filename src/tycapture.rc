@@ -114,3 +114,5 @@ END
 IDR_HELP_HTML RCDATA "../TYcapture-AI-Help.html"
 IDR_HELP_PDF RCDATA "../assets/help/TYcapture-AI-manual.pdf"
 IDR_HELP_CHANGELOG RCDATA "../CHANGELOG.md"
+
+#include "ai_resources.rc"

@@ -1,4 +1,4 @@
-# TYcapture-AI 本机 Agent 接口（v1，0.3.0；沿用0.2.0固定 ROI 扩展）
+# TYcapture-AI 本机 Agent 接口（v1，0.4.0；沿用0.2.0固定 ROI 扩展）
 
 接口通过 Windows 命名管道连接正在运行的 TYcapture-AI 进程，管道名称为 `\\.\pipe\TYcapture-AI-v1-<进程ID>`。例如进程 ID 为 1234 时，名称为 `\\.\pipe\TYcapture-AI-v1-1234`。仅本机、同一 Windows 用户和系统账户可访问；不开放 TCP 端口。每个程序实例一个管道，默认最多同时服务 8 个客户端连接。
 
@@ -6,9 +6,9 @@
 
 用户可在窗口中选择设备并启动预览，也可由 Agent 枚举设备后启动。Agent 启动时窗口中的设备选择会同步更新。
 
-## 0.3.0 候选与既有目标接口
+## 0.4.0 候选与既有目标接口
 
-Ctrl+Shift+R 在 UI 中分析最多三个显著性候选；点击、1/2/3 或 Enter 确认后才成为单个固定 ROI。候选选择期间只冻结 UI 底图，原 FRAME / FRAME NEXT 继续返回实时整帧；旧有效目标在取消时保留，几何/会话变化仍使其失效。确认后使用既有 TARGET GET、FRAME TARGET 与 FRAME TARGET NEXT，不新增候选命令或响应字段。候选不是物体/人员识别或跨帧跟踪，不向 Agent 返回识别标签；框线不写入图像。
+Ctrl+Shift+R 在 UI 中离线分析最多三个不带类别的通用主体候选；点击、1/2/3 或 Enter 确认后才成为单个固定 ROI。候选选择期间只冻结 UI 底图，原 FRAME / FRAME NEXT 继续返回实时整帧；旧有效目标在取消时保留，几何/会话变化仍使其失效。确认后使用既有 TARGET GET、FRAME TARGET 与 FRAME TARGET NEXT，不新增候选命令或响应字段。单路CPU分析通常需数秒，分屏依次分析，Esc可取消；失败/超时/无候选可改用Ctrl+R手动框选。候选可能含背景或局部，确认后输出固定矩形裁剪；不执行类别检测或跨帧跟踪，不向Agent返回类别/身份标签，框线不写入图像。
 
 ## 请求和响应
 
