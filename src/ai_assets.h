@@ -13,6 +13,8 @@ struct AiAssetView {
 struct AiAssets {
     AiAssetView encoder, decoder;
     std::wstring runtime_path;
+    AiAssetView tracking_backbone, tracking_head;
+    AiAssetView detection_model;
 };
 
 struct AiCachedFile {

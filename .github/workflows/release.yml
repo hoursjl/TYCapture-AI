@@ -1,0 +1,58 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Get Inno Setup 6.4.3
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.4.3.exe'
+          $destination = Join-Path $env:RUNNER_TEMP 'InnoSetup'
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe'
+          Invoke-WebRequest $url -OutFile $setup
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne 'F3C42116542C4CC57263C5BA6C4FEABFC49FE771F2F98A79D2F7628B8762723B') {
+            throw 'Unexpected Inno Setup installer SHA-256.'
+          }
+          $install = Start-Process $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/NOICONS', "/DIR=`"$destination`"") -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Inno Setup installation failed ($($install.ExitCode))." }
+          "INNO_COMPILER=$(Join-Path $destination 'ISCC.exe')" >> $env:GITHUB_ENV
+      - name: Build and package
+        shell: pwsh
+        run: |
+          ./installer/package-release.ps1 -Compiler $env:INNO_COMPILER -OutputDirectory dist -ExpectedTag $env:GITHUB_REF_NAME
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $draft = gh release view $tag --json isDraft --jq '.isDraft'
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --verify-tag --draft --title "TYcapture-AI $tag" --notes '请查看随包附带的 CHANGELOG.md。'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create draft release.' }
+          } elseif ($draft -ne 'true') {
+            throw "Release $tag is already public. Use a new version."
+          }
+          $assets = @(Get-ChildItem -File dist | ForEach-Object FullName)
+          if ($assets.Count -ne 3) { throw 'Expected installer, portable ZIP and update manifest.' }
+          gh release upload $tag @assets --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Asset upload failed.' }
+          gh release edit $tag --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish release.' }

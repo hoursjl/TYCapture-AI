@@ -4,6 +4,8 @@
 #include "agent_frame_worker.h"
 #include "split_capture.h"
 #include "focus_target.h"
+#include "tracking_controller.h"
+#include "auto_tracking_controller.h"
 #include <memory>
 #include <sstream>
 #include <string>
@@ -28,7 +30,8 @@ public:
     PipeServer(const PipeServer&) = delete;
     PipeServer& operator=(const PipeServer&) = delete;
     HRESULT start(const std::wstring& name);
-    void tick(Preview& preview, HWND parent = nullptr, SplitCapture* split = nullptr, FocusTarget* target = nullptr);
+    void tick(Preview& preview, HWND parent = nullptr, SplitCapture* split = nullptr, FocusTarget* target = nullptr,
+              TrackingController* tracking = nullptr, AutoTrackingController* automatic = nullptr);
     void stop();
     unsigned int capacity() const { return options_.max_connections; }
 private:
@@ -46,6 +49,11 @@ private:
         ImageFormat pending_format = ImageFormat::Png;
         AgentCommand pending_frame{};
         FocusTargetSnapshot target_snapshot{};
+        std::shared_ptr<const TrackingTargetLease> target_lease;
+        std::shared_ptr<const AutoTrackLease> auto_lease;
+        std::uint64_t auto_capture_session=0,auto_capture_geometry=0;
+        bool auto_capture_split=false;
+        bool encoding_target = false;
         std::uint64_t frame_deadline = 0;
         AgentFrameWorker worker;
     };
@@ -58,11 +66,19 @@ private:
     HRESULT prepare_target_frame(Connection& connection, VideoFrame& frame, bool split,
                                  std::uint64_t session, std::uint64_t geometry);
     HRESULT check_target(const Connection& connection, bool split, std::uint64_t session, std::uint64_t geometry) const;
-    void append_target_header(std::ostringstream& text, const Connection& connection) const;
+    HRESULT append_target_header(std::ostringstream& text, const Connection& connection) const;
+    void synchronize_automatic_domain(Preview& preview, SplitCapture* split);
     void note(const char* event, const char* detail);
     Options options_;
     AgentFrameWorker::Encode encode_;
     FocusTarget* target_ = nullptr;
+    TrackingController* tracking_ = nullptr;
+    AutoTrackingController* automatic_ = nullptr;
+    AutoTrackingController* auto_domain_controller_ = nullptr;
+    std::uint64_t auto_domain_session_=0,auto_domain_geometry_=0;
+    bool auto_domain_split_=false,auto_domain_paused_=false;
+    std::wstring auto_domain_source_;
+    HWND completion_window_ = nullptr;
     std::vector<std::unique_ptr<Connection>> connections_;
 };
 

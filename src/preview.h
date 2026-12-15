@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <array>
 #include "sample_grabber.h"
 #include "frame_callback.h"
 #include "graph_events.h"
@@ -31,6 +32,17 @@ struct VideoControl {
     long flags = 0;
 };
 
+// Identity and timing belong to the original source, not the composite clock.
+struct VideoFrameSource {
+    std::uint64_t session = 0, sequence = 0, received_tick = 0, received_utc = 0;
+    std::uint64_t view_revision = 0;
+    std::wstring source_id;
+    int slot = -1;
+    long width = 0, height = 0;
+    RECT image_rect{};
+};
+
+// Pixels are BGR24 with stride bytes per row; padding is not image data.
 struct VideoFrame {
     long width = 0;
     long height = 0;
@@ -40,6 +52,10 @@ struct VideoFrame {
     std::uint64_t received_tick = 0;
     std::uint64_t received_utc = 0;
     std::vector<unsigned char> pixels;
+    std::array<VideoFrameSource, 4> sources{};
+    // Slot table length; empty slots have sequence zero. Crops retain this canvas.
+    unsigned int source_count = 0;
+    long source_canvas_width = 0, source_canvas_height = 0;
 };
 
 struct StreamFormat {
@@ -134,6 +150,7 @@ public:
     HRESULT set_audio_monitor(const std::wstring& id, std::uint64_t expected_session);
     HRESULT set_monitor_volume(long volume);
     bool audio_monitoring() const { return !monitor_audio_id_.empty(); }
+    const std::wstring& monitor_audio_id() const { return monitor_audio_id_; }
     long monitor_volume() const { return monitor_volume_; }
     HRESULT start_recording(const std::wstring& path, const std::wstring& audio_id = {}, const std::wstring& compressor_id = {}, const std::wstring& audio_compressor_id = {}, RecordingFormat format = RecordingFormat::Avi, unsigned int hevc_mbps = 0, AviMaster avi_master = AviMaster::None, bool still_during_recording = false, bool external_still = false);
     HRESULT stop_recording();

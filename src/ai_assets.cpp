@@ -153,7 +153,12 @@ const ResourceAsset kResources[] = {
     {IDR_AI_MSVCP1, L"msvcp140_1.dll", "bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d"},
     {IDR_AI_VCRUNTIME, L"vcruntime140.dll", "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066"},
     {IDR_AI_VCRUNTIME1, L"vcruntime140_1.dll", "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"},
-    {IDR_AI_NOTICES, L"THIRD-PARTY-NOTICES.txt", "38d71c667df0fff0fb8b1154bb9180c45da948655010548a7b8ce1546db82d77"}
+    {IDR_AI_NOTICES, L"THIRD-PARTY-NOTICES.txt", "44389b20f3d38c74b353b9b2d8fb9d58cea83f6787822c91c9544d6bb46c6f54"},
+    {IDR_AI_TRACKING_BACKBONE, L"nanotrack_backbone.dynamic-spatial.onnx", "80dde229de73b62a2fea8093b67a674550f036e86f094c75abfac06818fa69fc"},
+    {IDR_AI_TRACKING_HEAD, L"nanotrack_head.onnx", "75357903be3f4817c965af16cb5a11fd32b1467f597a408405a98635ac63f61d"},
+    {IDR_AI_DETECTION, L"nanodet-plus-m_416.onnx", "59d2f166088889c902f523bf08079391993491324f0d84847e3c4016a8f7cc3d"},
+    {IDR_AI_DETECTION_LICENSE, L"NanoDet-LICENSE.txt", "b074cca89569a8f57266e4ee8f81a0c728433d5525d98608ff708fec91034312"},
+    {IDR_AI_DETECTION_NOTICE, L"NanoDet-NOTICE.txt", "ab7f4276a9c2e754a613eabdc0affb8ab34f9731f955ce83ca3b541d5cfc9611"}
 };
 
 HRESULT resource_view(int id, AiAssetView& bytes) {
@@ -216,6 +221,9 @@ HRESULT load_ai_assets(AiAssets& assets) {
     if (FAILED(hr)) return hr;
     assets.encoder = resources[0].bytes;
     assets.decoder = resources[1].bytes;
+    assets.tracking_backbone = resources[9].bytes;
+    assets.tracking_head = resources[10].bytes;
+    assets.detection_model = resources[11].bytes;
     assets.runtime_path = (directory / L"onnxruntime.dll").wstring();
     return S_OK;
 }

@@ -28,13 +28,14 @@ HRESULT encode_frame(const VideoFrame& frame, ImageFormat format, std::vector<un
 AgentFrameWorker::AgentFrameWorker(Encode encode) : encode_(encode ? std::move(encode) : Encode(encode_frame)) {}
 AgentFrameWorker::~AgentFrameWorker() { if (thread_.joinable()) thread_.join(); }
 
-HRESULT AgentFrameWorker::start(VideoFrame frame, ImageFormat format, std::uint64_t session, std::wstring device_id) {
+HRESULT AgentFrameWorker::start(VideoFrame frame, ImageFormat format, std::uint64_t session, std::wstring device_id,
+                                HWND completion_window, UINT completion_message) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (outstanding_) return HRESULT_FROM_WIN32(ERROR_BUSY);
     outstanding_ = true;
     completed_ = false;
     try {
-        thread_ = std::thread([this, frame = std::move(frame), format, session, device_id = std::move(device_id)]() mutable {
+        thread_ = std::thread([this, frame = std::move(frame), format, session, device_id = std::move(device_id),completion_window,completion_message]() mutable {
             AgentFrameResult result{};
             result.width = frame.width; result.height = frame.height;
             result.sequence = frame.sequence; result.received_utc = frame.received_utc;
@@ -46,9 +47,13 @@ HRESULT AgentFrameWorker::start(VideoFrame frame, ImageFormat format, std::uint6
                 catch (...) { result.hr = E_FAIL; }
                 CoUninitialize();
             }
-            std::lock_guard<std::mutex> guard(mutex_);
-            result_ = std::move(result);
-            completed_ = true;
+            {
+                std::lock_guard<std::mutex> guard(mutex_);
+                result_ = std::move(result);
+                completed_ = true;
+            }
+            // The message owns no object pointer; a closed/replaced endpoint may ignore it.
+            if (completion_window && completion_message) PostMessageW(completion_window,completion_message,0,0);
         });
     } catch (const std::system_error&) { outstanding_ = false; return E_FAIL; }
       catch (const std::bad_alloc&) { outstanding_ = false; return E_OUTOFMEMORY; }

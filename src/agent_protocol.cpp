@@ -48,7 +48,22 @@ bool parse_agent_command(std::string_view input, AgentCommand& result) {
         if (input.empty()) return false;
     }
     AgentCommand parsed{};
-    if (count == 1 && fields[0] == "STATUS") {
+    if (count == 2 && fields[0] == "TRACKS" && fields[1] == "GET") {
+        parsed.kind = AgentCommandKind::Tracks;
+    } else if ((count == 6 || count == 9) && fields[0] == "FRAME" && fields[1] == "TRACK") {
+        parsed.kind = AgentCommandKind::Frame;
+        parsed.track_frame = true;
+        parsed.wait_for_new = count == 9;
+        if (!number(fields[2], parsed.track_id) || !parsed.track_id) return false;
+        if (fields[3] == "PNG") parsed.format = ImageFormat::Png;
+        else if (fields[3] == "JPEG") parsed.format = ImageFormat::Jpeg;
+        else if (fields[3] == "BMP") parsed.format = ImageFormat::Bmp;
+        else return false;
+        if (!number(fields[4], parsed.max_age_ms) || parsed.max_age_ms > 300 ||
+            !number(fields[5], parsed.expected_session) || !parsed.expected_session) return false;
+        if (parsed.wait_for_new && (fields[6] != "NEXT" || !number(fields[7], parsed.after_sequence) ||
+            !number(fields[8], parsed.wait_ms) || parsed.wait_ms > 10000)) return false;
+    } else if (count == 1 && fields[0] == "STATUS") {
         parsed.kind = AgentCommandKind::Status;
     } else if (count == 1 && fields[0] == "FAULT") {
         parsed.kind = AgentCommandKind::Fault;

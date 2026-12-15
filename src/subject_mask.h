@@ -16,5 +16,5 @@ struct SubjectRegion {
 };
 struct SubjectProposal { FocusTargetSnapshot source; SubjectRegion region; };
 HRESULT make_subject_region(const SubjectMaskInput&, SubjectRegion&, const CandidateCancelled& = {});
-HRESULT rank_subject_regions(const std::vector<SubjectProposal>&, std::vector<FocusCandidate>&, const CandidateCancelled& = {});
+HRESULT rank_subject_regions(const std::vector<SubjectProposal>&, std::vector<FocusCandidate>&, const CandidateCancelled& = {}, unsigned max_candidates = 3);
 }

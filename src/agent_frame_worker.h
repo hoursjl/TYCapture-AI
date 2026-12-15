@@ -6,6 +6,7 @@
 #include <thread>
 
 namespace tycapture {
+inline constexpr UINT kAgentFrameReadyMessage=WM_APP+6;
 struct AgentFrameResult {
     HRESULT hr = E_PENDING;
     long width = 0, height = 0;
@@ -21,7 +22,8 @@ public:
     ~AgentFrameWorker();
     AgentFrameWorker(const AgentFrameWorker&) = delete;
     AgentFrameWorker& operator=(const AgentFrameWorker&) = delete;
-    HRESULT start(VideoFrame frame, ImageFormat format, std::uint64_t session, std::wstring device_id);
+    HRESULT start(VideoFrame frame, ImageFormat format, std::uint64_t session, std::wstring device_id,
+                  HWND completion_window = nullptr, UINT completion_message = 0);
     bool poll(AgentFrameResult& result);
 private:
     Encode encode_;

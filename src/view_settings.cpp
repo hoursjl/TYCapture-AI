@@ -49,7 +49,7 @@ HRESULT load_view_settings(HKEY key, ViewSettings& settings) {
 }
 
 HRESULT save_renderer_settings(HKEY key, const RendererSettings& settings) {
-    if (!key || (settings.crosshair && !settings.windowless)) return E_INVALIDARG;
+    if (!key) return E_INVALIDARG;
     const DWORD flags = (settings.windowless ? 1u : 0u) | (settings.crosshair ? 2u : 0u);
     const LSTATUS error = RegSetValueExW(key, L"RendererOptions", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&flags), sizeof(flags));
     return error == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(error);
@@ -61,7 +61,7 @@ HRESULT load_renderer_settings(HKEY key, RendererSettings& settings) {
     const LSTATUS error = RegQueryValueExW(key, L"RendererOptions", nullptr, &type, reinterpret_cast<BYTE*>(&flags), &size);
     if (error == ERROR_FILE_NOT_FOUND) return S_FALSE;
     if (error != ERROR_SUCCESS) return HRESULT_FROM_WIN32(error);
-    if (type != REG_DWORD || size != sizeof(flags) || (flags & ~3u) || flags == 2) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    if (type != REG_DWORD || size != sizeof(flags) || (flags & ~3u)) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     settings = {(flags & 1u) != 0, (flags & 2u) != 0};
     return S_OK;
 }

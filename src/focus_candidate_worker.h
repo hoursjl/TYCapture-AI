@@ -20,6 +20,8 @@ public:
     void cancel();
     bool poll(CandidateResult& output);
     bool progress(CandidateProgress& output) const;
+    // Canceled native work remains exclusive until its physical execution ends.
+    bool busy() const;
 private:
     void run();
     void invalidate_locked();

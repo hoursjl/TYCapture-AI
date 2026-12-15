@@ -1,4 +1,4 @@
-﻿#include <windows.h>
+#include <windows.h>
 #include <commctrl.h>
 #include "resource.h"
 #include "version.h"
@@ -22,7 +22,7 @@ BEGIN
             VALUE "OriginalFilename", TYCAPTURE_EXE_FILENAME
             VALUE "ProductName", "TYcapture-AI"
             VALUE "ProductVersion", TYCAPTURE_FILE_VERSION_STRING
-            VALUE "Comments", "一期测试版"
+            VALUE "Comments", "TYcapture-AI 摄像头预览与采集"
         END
     END
     BLOCK "VarFileInfo"
@@ -92,6 +92,22 @@ BEGIN
     DEFPUSHBUTTON "关闭", IDCANCEL, 188, 104, 52, 14
 END
 
+IDD_PREVIEW_TONE DIALOGEX 0, 0, 245, 137
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "预览明暗"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "伽马 (Gamma)", -1, 8, 11, 160, 10
+    RTEXT "", IDC_PREVIEW_GAMMA_VALUE, 169, 11, 67, 10
+    CONTROL "", IDC_PREVIEW_GAMMA, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 8, 24, 229, 19
+    LTEXT "白场亮度", -1, 8, 50, 160, 10
+    RTEXT "", IDC_PREVIEW_WHITE_VALUE, 169, 50, 67, 10
+    CONTROL "", IDC_PREVIEW_WHITE, "msctls_trackbar32", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 8, 63, 229, 19
+    LTEXT "仅调整预览。LED 白场过亮时，可先降低白场亮度。", -1, 8, 89, 229, 22
+    PUSHBUTTON "恢复默认", IDC_PREVIEW_TONE_RESET, 124, 114, 54, 14
+    DEFPUSHBUTTON "关闭", IDCANCEL, 184, 114, 53, 14
+END
+
 IDD_SPLIT_SETUP DIALOGEX 0, 0, 280, 150
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "分屏预览摄像头"
@@ -112,7 +128,6 @@ BEGIN
 END
 
 IDR_HELP_HTML RCDATA "../TYcapture-AI-Help.html"
-IDR_HELP_PDF RCDATA "../assets/help/TYcapture-AI-manual.pdf"
 IDR_HELP_CHANGELOG RCDATA "../CHANGELOG.md"
 
 #include "ai_resources.rc"

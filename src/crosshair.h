@@ -2,5 +2,5 @@
 #include <windows.h>
 
 namespace tycapture {
-bool draw_crosshair(HDC dc, const RECT& bounds);
+bool draw_composition_grid(HDC dc, const RECT& bounds);
 }

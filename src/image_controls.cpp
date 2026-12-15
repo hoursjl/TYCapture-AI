@@ -124,6 +124,51 @@ INT_PTR CALLBACK dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_CLOSE) { EndDialog(dialog, IDCANCEL); return TRUE; }
     return FALSE;
 }
+
+struct ToneDialog {
+    HWND owner;
+    PreviewTone tone;
+    PreviewToneChanged changed;
+};
+
+void display_tone(HWND dialog, PreviewTone tone) {
+    SendDlgItemMessageW(dialog, IDC_PREVIEW_GAMMA, TBM_SETPOS, TRUE, tone.gamma);
+    SendDlgItemMessageW(dialog, IDC_PREVIEW_WHITE, TBM_SETPOS, TRUE, tone.white);
+    wchar_t value[16];
+    swprintf_s(value, L"%d.%02d", tone.gamma / 100, tone.gamma % 100);
+    SetDlgItemTextW(dialog, IDC_PREVIEW_GAMMA_VALUE, value);
+    swprintf_s(value, L"%d%%", tone.white);
+    SetDlgItemTextW(dialog, IDC_PREVIEW_WHITE_VALUE, value);
+}
+
+INT_PTR CALLBACK tone_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
+    auto* context = reinterpret_cast<ToneDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (message == WM_INITDIALOG) {
+        context = reinterpret_cast<ToneDialog*>(lp);
+        SetWindowLongPtrW(dialog, DWLP_USER, lp);
+        SendDlgItemMessageW(dialog, IDC_PREVIEW_GAMMA, TBM_SETRANGE, TRUE,
+                            MAKELPARAM(PreviewTone::min_gamma, PreviewTone::max_gamma));
+        SendDlgItemMessageW(dialog, IDC_PREVIEW_WHITE, TBM_SETRANGE, TRUE,
+                            MAKELPARAM(PreviewTone::min_white, PreviewTone::max_white));
+        display_tone(dialog, context->tone);
+        return TRUE;
+    }
+    if (!context) return FALSE;
+    if (message == WM_COMMAND && LOWORD(wp) == IDCANCEL) {
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    const bool reset = message == WM_COMMAND && LOWORD(wp) == IDC_PREVIEW_TONE_RESET;
+    if (message == WM_HSCROLL || reset) {
+        const PreviewTone tone = reset ? PreviewTone{} : PreviewTone{
+            static_cast<int>(SendDlgItemMessageW(dialog, IDC_PREVIEW_GAMMA, TBM_GETPOS, 0, 0)),
+            static_cast<int>(SendDlgItemMessageW(dialog, IDC_PREVIEW_WHITE, TBM_GETPOS, 0, 0))};
+        display_tone(dialog, tone);
+        context->changed(context->owner, tone);
+        return TRUE;
+    }
+    return FALSE;
+}
 }
 
 HRESULT show_image_controls(HWND owner, Preview& preview) {
@@ -134,5 +179,13 @@ HRESULT show_image_controls(HWND owner, Preview& preview) {
     if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_IMAGE_CONTROLS), owner, dialog_proc, reinterpret_cast<LPARAM>(&context)) != -1) return S_OK;
     const DWORD error = GetLastError();
     return error ? HRESULT_FROM_WIN32(error) : E_FAIL;
+}
+
+HRESULT show_preview_tone(HWND owner, PreviewTone tone, PreviewToneChanged changed) {
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_BAR_CLASSES};
+    if (!InitCommonControlsEx(&controls)) return E_FAIL;
+    ToneDialog context{owner, tone, changed};
+    return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_PREVIEW_TONE), owner,
+                           tone_dialog_proc, reinterpret_cast<LPARAM>(&context)) == -1 ? E_FAIL : S_OK;
 }
 }

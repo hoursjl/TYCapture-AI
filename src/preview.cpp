@@ -118,27 +118,20 @@ Preview::~Preview() { stop(); clear_compressor(); clear_audio(); clear_audio_com
 HRESULT Preview::set_windowless_preview(bool enabled) {
     if (running_ || editing_stream_) return VFW_E_WRONG_STATE;
     windowless_requested_ = enabled;
-    if (!enabled) crosshair_enabled_ = false;
     return S_OK;
 }
 
 HRESULT Preview::set_crosshair(bool enabled) {
-    if (!running_ && windowless_requested_) { crosshair_enabled_ = enabled; return S_OK; }
-    if (!running_ || !windowless_renderer_.control()) return VFW_E_NOT_CONNECTED;
-    const HRESULT hr = picture_overlay() ? windowless_renderer_.set_picture_overlay(picture_overlay(), picture_opacity_, enabled)
-                                         : windowless_renderer_.set_crosshair(enabled);
-    if (SUCCEEDED(hr)) {
-        crosshair_enabled_ = enabled;
-        if (parent_) InvalidateRect(parent_, nullptr, TRUE);
-    }
-    return hr;
+    crosshair_enabled_ = enabled;
+    if (parent_) InvalidateRect(parent_, nullptr, TRUE);
+    return S_OK;
 }
 
 HRESULT Preview::set_picture_overlay(OverlayImage image) {
     if (!windowless_requested_) return VFW_E_WRONG_STATE;
     if (!image.width || !image.height || image.width > 8192 || image.height > 8192 ||
         static_cast<unsigned long long>(image.width) * image.height * 4 != image.bgra.size() || image.bgra.size() > 64ULL * 1024 * 1024) return E_INVALIDARG;
-    HRESULT hr = running_ ? windowless_renderer_.set_picture_overlay(&image, picture_opacity_, crosshair_enabled_) : S_OK;
+    HRESULT hr = running_ ? windowless_renderer_.set_picture_overlay(&image, picture_opacity_, false) : S_OK;
     if (SUCCEEDED(hr)) {
         picture_overlay_ = std::move(image);
         if (parent_) InvalidateRect(parent_, nullptr, TRUE);
@@ -149,7 +142,7 @@ HRESULT Preview::set_picture_overlay(OverlayImage image) {
 HRESULT Preview::clear_picture_overlay() {
     if (!picture_overlay()) return S_FALSE;
     const HRESULT hr = running_ && windowless_renderer_.control()
-        ? windowless_renderer_.set_picture_overlay(nullptr, picture_opacity_, crosshair_enabled_) : S_OK;
+        ? windowless_renderer_.set_picture_overlay(nullptr, picture_opacity_, false) : S_OK;
     if (SUCCEEDED(hr)) {
         picture_overlay_ = {};
         if (parent_) InvalidateRect(parent_, nullptr, TRUE);
@@ -159,7 +152,7 @@ HRESULT Preview::clear_picture_overlay() {
 
 HRESULT Preview::set_picture_opacity(unsigned char opacity) {
     const HRESULT hr = running_ && picture_overlay() && windowless_renderer_.control()
-        ? windowless_renderer_.set_picture_overlay(picture_overlay(), opacity, crosshair_enabled_) : S_OK;
+        ? windowless_renderer_.set_picture_overlay(picture_overlay(), opacity, false) : S_OK;
     if (SUCCEEDED(hr)) {
         picture_opacity_ = opacity;
         if (parent_) InvalidateRect(parent_, nullptr, TRUE);
@@ -493,8 +486,7 @@ HRESULT Preview::activate_source(ComPtr<IBaseFilter> source, const std::wstring&
     if (SUCCEEDED(hr) && window_) hr = window_->put_Visible(OATRUE);
     if (SUCCEEDED(hr) && debug_registration_) hr = graph_registration_.register_graph(graph_.Get());
     if (SUCCEEDED(hr)) hr = control_->Run();
-    if (SUCCEEDED(hr) && windowless_requested_ && picture_overlay()) hr = windowless_renderer_.set_picture_overlay(picture_overlay(), picture_opacity_, crosshair_enabled_);
-    else if (SUCCEEDED(hr) && windowless_requested_ && crosshair_enabled_) hr = windowless_renderer_.set_crosshair(true);
+    if (SUCCEEDED(hr) && windowless_requested_ && picture_overlay()) hr = windowless_renderer_.set_picture_overlay(picture_overlay(), picture_opacity_, false);
     if (FAILED(hr)) { stop(); return hr; }
     source_ = source;
     device_id_ = device_id;
@@ -1062,6 +1054,13 @@ HRESULT Preview::get_frame(VideoFrame& result, std::uint64_t max_age_ms, std::ui
         hr = mirror_frame_horizontal(frame);
         if (FAILED(hr)) return hr;
     }
+    try {
+        frame.source_count = 1;
+        frame.source_canvas_width = frame.width; frame.source_canvas_height = frame.height;
+        frame.sources[0] = {session_id_, frame.sequence, frame.received_tick, frame.received_utc,
+                            geometry_revision_, device_id_, -1, frame.width, frame.height,
+                            {0, 0, frame.width, frame.height}};
+    } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
     result = std::move(frame);
     return S_OK;
 }

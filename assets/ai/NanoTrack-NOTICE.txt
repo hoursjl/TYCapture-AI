@@ -1,0 +1,25 @@
+NanoTrack V3 model and tracking algorithm attribution
+Source: https://github.com/HonglinChu/SiamTrackers
+Revision: 248663fde6bf7c40190cf10ee396d5662919ecd3
+Path: NanoTrack (models/nanotrackv3 and nanotrack/tracker)
+License: Apache License, Version 2.0 (full text in NanoTrack-LICENSE.txt).
+Retained source attribution from base_tracker.py:
+Copyright (c) SenseTime. All Rights Reserved.
+
+TYcapture-AI changes (2026-11-12):
+- Native C++ implementation of crop, point-grid decoding, scale/aspect penalty,
+  Hann window and smoothed center/size using NanoTrack V3 parameters.
+- Immutable initial template and appearance descriptor; quality rejection,
+  explicit motion acceptance, cancellation and selected-source confinement.
+- Backbone ONNX graph input/output spatial metadata changed from fixed sizes
+  to symbolic spatial_2/spatial_3. All graph operators, initializers and other
+  graph fields remain byte-identical. No weights or operators were changed.
+- Original backbone SHA256:
+  50be1320abf9384fd3479ea829f95e244cf3f3838190c5ab60c750fb8c1ce828
+- Derived backbone SHA256:
+  80dde229de73b62a2fea8093b67a674550f036e86f094c75abfac06818fa69fc
+- Head is unmodified, SHA256:
+  75357903be3f4817c965af16cb5a11fd32b1467f597a408405a98635ac63f61d
+The native resize uses half-pixel bilinear interpolation with 8-bit samples;
+no OpenCV, Python, runtime model conversion or network download is required.
+Model confidence and anchored correlation do not establish object identity.

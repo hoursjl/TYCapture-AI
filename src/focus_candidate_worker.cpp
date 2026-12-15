@@ -68,6 +68,11 @@ bool FocusCandidateWorker::poll(CandidateResult& output) {
     return true;
 }
 
+bool FocusCandidateWorker::busy() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return active_ || pending_.has_value();
+}
+
 bool FocusCandidateWorker::progress(CandidateProgress& output) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (pending_ && pending_->job) {

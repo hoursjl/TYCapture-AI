@@ -30,12 +30,13 @@ HRESULT compose_preview_overlay(const OverlayImage* image, unsigned int width, u
             }
         }
         if (crosshair) {
-            const unsigned int center_x = width / 2, center_y = height / 2;
             for (unsigned int y = 0; y < height; ++y) for (unsigned int x = 0; x < width; ++x) {
-                if (x + 1 < center_x || x > center_x + 1) {
-                    if (y + 1 < center_y || y > center_y + 1) continue;
-                }
-                const unsigned char color = x == center_x || y == center_y ? 255 : 0;
+                const unsigned int first_x = width / 3, second_x = width * 2 / 3;
+                const unsigned int first_y = height / 3, second_y = height * 2 / 3;
+                const bool vertical = x + 1 >= first_x && x <= first_x + 1 || x + 1 >= second_x && x <= second_x + 1;
+                const bool horizontal = y + 1 >= first_y && y <= first_y + 1 || y + 1 >= second_y && y <= second_y + 1;
+                if (!vertical && !horizontal) continue;
+                const unsigned char color = x == first_x || x == second_x || y == first_y || y == second_y ? 255 : 0;
                 const size_t pos = (static_cast<size_t>(y) * width + x) * 4;
                 canvas.bgra[pos] = canvas.bgra[pos + 1] = canvas.bgra[pos + 2] = color;
                 canvas.bgra[pos + 3] = 255;

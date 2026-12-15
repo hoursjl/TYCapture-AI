@@ -8,7 +8,7 @@
 
 namespace tycapture {
 
-enum class AgentCommandKind { Status, Fault, Devices, Device, Start, Stop, Formats, CurrentFormat, SetFormat, Frame, GetControl, SetControl, ListControls, Split, Target };
+enum class AgentCommandKind { Status, Fault, Devices, Device, Start, Stop, Formats, CurrentFormat, SetFormat, Frame, GetControl, SetControl, ListControls, Split, Target, Tracks };
 enum class ControlKind { VideoProcAmp, Camera };
 
 struct ControlDefinition { std::string_view name; long id; ControlKind kind; };
@@ -22,6 +22,8 @@ struct AgentCommand {
     std::uint64_t expected_session = 0;
     bool wait_for_new = false;
     bool target_frame = false;
+    bool track_frame = false;
+    std::uint64_t track_id = 0;
     std::uint64_t target_revision = 0;
     std::uint64_t after_sequence = 0, wait_ms = 0;
     std::string encoded_device_id;

@@ -104,12 +104,11 @@ HRESULT export_resource(const std::wstring& path, const HelpResource& resource) 
 
 }
 
-HRESULT embedded_help_path(bool pdf, std::wstring& path) {
+HRESULT embedded_help_path(std::wstring& path) {
     path.clear();
     try {
         HelpResource resources[] = {
             { IDR_HELP_HTML, L"TYcapture-AI-Help.html" },
-            { IDR_HELP_PDF, L"TYcapture-AI-\x4e00\x671f\x7528\x6237\x624b\x518c.pdf" },
             { IDR_HELP_CHANGELOG, L"CHANGELOG.md" },
             { IDR_AI_NOTICES, L"THIRD-PARTY-NOTICES.txt" }
         };
@@ -142,7 +141,7 @@ HRESULT embedded_help_path(bool pdf, std::wstring& path) {
             const HRESULT hr = export_resource(directory + L"\\" + resource.name, resource);
             if (FAILED(hr)) return hr;
         }
-        path = directory + L"\\" + resources[pdf ? 1 : 0].name;
+        path = directory + L"\\" + resources[0].name;
         return S_OK;
     } catch (const std::bad_alloc&) {
         path.clear();

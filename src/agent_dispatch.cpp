@@ -113,6 +113,8 @@ HRESULT execute_agent_command(Preview& preview, const AgentCommand& command, Age
     case AgentCommandKind::Split:
         return E_NOTIMPL;
     case AgentCommandKind::Frame: {
+        // Automatic crops require the pipe's immutable controller lease.
+        if (command.track_frame) return VFW_E_WRONG_STATE;
         if (command.wait_for_new) return E_NOTIMPL;
         VideoFrame frame{};
         hr = preview.get_frame(frame, command.max_age_ms);

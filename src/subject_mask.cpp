@@ -191,11 +191,11 @@ HRESULT make_subject_region(const SubjectMaskInput& input, SubjectRegion& out, c
 }
 
 HRESULT rank_subject_regions(const std::vector<SubjectProposal>& proposals, std::vector<FocusCandidate>& out,
-                             const CandidateCancelled& cancelled) {
+                             const CandidateCancelled& cancelled, unsigned max_candidates) {
     out.clear();
     try {
         if (interrupted(cancelled)) return kCancelled;
-        if (proposals.size() > kMaxProposals) return E_INVALIDARG;
+        if (!max_candidates || max_candidates > 32 || proposals.size() > kMaxProposals) return E_INVALIDARG;
         struct Group { size_t first, count; };
         std::vector<Group> groups;
         std::vector<size_t> group_ids, order;
@@ -232,7 +232,7 @@ HRESULT rank_subject_regions(const std::vector<SubjectProposal>& proposals, std:
             return x.region.bounds.left < y.region.bounds.left;
         });
         std::vector<size_t> kept;
-        kept.reserve(3);
+        kept.reserve(max_candidates);
         for (const size_t index : order) {
             if (interrupted(cancelled)) return kCancelled;
             const auto& proposal = proposals[index];
@@ -248,7 +248,7 @@ HRESULT rank_subject_regions(const std::vector<SubjectProposal>& proposals, std:
                 if (duplicate) break;
             }
             if (!duplicate) kept.push_back(index);
-            if (kept.size() == 3) break;
+            if (kept.size() == max_candidates) break;
         }
         std::vector<FocusCandidate> result;
         result.reserve(kept.size());

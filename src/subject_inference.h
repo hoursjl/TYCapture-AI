@@ -9,6 +9,16 @@ struct SubjectPixels {
 bool valid_subject_candidate_input(const CandidateInput&);
 HRESULT prepare_subject_pixels(const VideoFrame&, const FocusTargetSnapshot&, SubjectPixels&, const CandidateCancelled& = {});
 std::array<float, 4> subject_grid_point(const SubjectPixels&, unsigned);
+// A bounded auxiliary owner retains exactly one encoder and decoder session pair.
+class SubjectInference {
+public:
+    explicit SubjectInference(bool auxiliary_runtime = false);
+    ~SubjectInference();
+    CandidateResult infer(const CandidateInput&, const CandidateCancelled& = {}, unsigned max_candidates = 3);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 CandidateResult infer_subject_candidates(const CandidateInput&, const CandidateCancelled&);
 }
 

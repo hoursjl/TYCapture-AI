@@ -134,7 +134,7 @@ HRESULT WindowlessRenderer::set_crosshair(bool enabled) {
     if (!dc || !bitmap || !previous || previous == HGDI_ERROR) hr = E_OUTOFMEMORY;
     HBRUSH key = SUCCEEDED(hr) ? CreateSolidBrush(RGB(255, 0, 255)) : nullptr;
     const RECT area{0, 0, 257, 257};
-    if (SUCCEEDED(hr) && (!key || !FillRect(dc, &area, key) || !draw_crosshair(dc, area))) hr = E_FAIL;
+    if (SUCCEEDED(hr) && (!key || !FillRect(dc, &area, key) || !draw_composition_grid(dc, area))) hr = E_FAIL;
     if (key) DeleteObject(key);
     if (SUCCEEDED(hr)) {
         VMR9AlphaBitmap alpha{};

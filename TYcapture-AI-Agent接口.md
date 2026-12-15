@@ -1,4 +1,4 @@
-# TYcapture-AI 本机 Agent 接口（v1，0.4.0；沿用0.2.0固定 ROI 扩展）
+# TYcapture-AI 本机 Agent 接口（v1，0.6.0；含固定ROI与自动多目标）
 
 接口通过 Windows 命名管道连接正在运行的 TYcapture-AI 进程，管道名称为 `\\.\pipe\TYcapture-AI-v1-<进程ID>`。例如进程 ID 为 1234 时，名称为 `\\.\pipe\TYcapture-AI-v1-1234`。仅本机、同一 Windows 用户和系统账户可访问；不开放 TCP 端口。每个程序实例一个管道，默认最多同时服务 8 个客户端连接。
 
@@ -6,9 +6,37 @@
 
 用户可在窗口中选择设备并启动预览，也可由 Agent 枚举设备后启动。Agent 启动时窗口中的设备选择会同步更新。
 
+## 0.6.0 自动多目标扩展
+
+在视图或画面右键菜单勾选“自动目标跟踪”，无需先框选ROI。程序持续检测多个目标并跟随；空场景、漏检、目标离开或超过300ms的来源间隙只撤销有效框并继续搜索，返回后自动重新发现。只有明确取消勾选或关闭窗口才结束模式；源、布局、镜像、缩放或会话变化会撤销旧结果并在新域重新发现。
+
+最多同时显示8个目标，跨来源保留最多64条紧凑身份记录；满时淘汰最早不可见记录，之后返回可能分配新ID。track_id是当前自动模式内的稳定标识，类别编号按类别累计而非每帧排序，不复用已用编号；人物1/人物2、手机1/手机2是支持的编号形式，不表示这些类别在任意画面都能检出。类别尚未确认或不在检测类别中时可显示目标N。相似目标、遮挡、离场或记忆淘汰后可能产生新身份，不保证物理重识别。
+
+每次显示同一分析原帧及其匹配框/标签。等待下一结果时，界面可短暂保留上一分析整帧，来源帧龄超过300ms时提示“上一分析帧 / 等待新结果”，最多显示到600ms；不会把旧框贴到新画面。新鲜负结果、关闭模式或来源变化立即清除历史显示。有效目标及Agent裁剪仍受300ms硬上限约束，历史显示不代表可裁剪，过期或搜索中不返回裁剪，也不退回整帧。普通FRAME、固定ROI TARGET及录像保持原语义，固定ROI可独立使用。
+
+每条请求为ASCII单行并以LF结束；字段使用单空格，禁止额外字段：
+
+```text
+TRACKS GET
+FRAME TRACK <track_id> <PNG|JPEG|BMP> <max_age_ms> <auto_session>
+FRAME TRACK <track_id> <PNG|JPEG|BMP> <max_age_ms> <auto_session> NEXT <source_sequence> <timeout_ms>
+```
+
+`track_id`和`auto_session`为非零uint64（1..18446744073709551615），溢出、负数和非法字段拒绝。`max_age_ms`为0..300；`timeout_ms`为0..10000；NEXT的原始`source_sequence`可为0。`auto_session`是自动模式activation，与预览`session`不同；开启后首个结果前也可查询，关闭后列表enabled=false并保留activation值，但帧请求拒绝。UI负责开关；没有新增远程自动模式开关命令。
+
+`TRACKS GET`首行为`OK TRACKS length=N`，后接N字节UTF-8 JSON。顶层为`enabled`、`auto_session`、`state`（off/searching/visible）和`tracks`。每项包含`track_id`、`auto_session`、`state`、`class_id`（-1未知）、`class_ordinal`、`class_name_utf8_base64`、`label_utf8_base64`、`source_id_utf8_base64`、`source_session`、`slot`、`view_revision`、`source_sequence`、`source_received_tick_ms`、`source_received_utc_filetime`、`frame_width`、`frame_height`、`position_revision`、`visibility_revision`。visible另有`roi:{x,y,width,height}`；searching只保留历史身份/时钟，不含roi，不代表当前有效像素。单路slot=-1，分屏槽位从0开始。
+
+`FRAME TRACK`返回`OK FRAME`和length指定的PNG/JPEG/BMP。常规format/width/height/session/id_utf8_base64/length保留，其中session/id是采集管线身份；`sequence`及`received_utc_filetime`在该新命令中明确表示所选track原源。追加`track_id`、`auto_session`、`class_id`、`class_ordinal`、`label_utf8_base64`、`track_state=visible`、`visibility_revision`、`position_revision`、`view_revision`、`source_session`、`slot`、`source_id_utf8_base64`、`source_sequence`、`source_received_tick_ms`、`source_received_utc_filetime`、`composite_sequence`、`composite_received_utc_filetime`、`frame_width`、`frame_height`和`roi_x/roi_y/roi_width/roi_height`。原源时钟与合成packet时钟不可混用；tick是本机单调毫秒，FILETIME是程序收帧的UTC时间，均不是曝光时间。
+
+NEXT仅等待该track的原source_sequence严格增加，另一槽位或合成序号增加不满足。客户端先TRACKS GET选择visible项，带其track_id/auto_session请求裁剪，再把成功响应source_sequence用于NEXT。每条请求独立连接，读完全部字节后发送ACK LF。Searching、无有效源、身份/视图/会话变化或关闭时拒绝；等待超时/过期可返回0x800705B4，无效参数0x80070057，不存在0x80070490，忙0x800700AA，具体错误由实际状态决定。编码结束和响应头首字节前再次校验原不可变lease，不在失败时改取新帧或整帧。自动crop全局最多一个租约；断连、BUSY或ACK不提前释放尚在编码的任务，最多8连接不等于8个并行自动crop。
+
+0.6.0为有限试用版：原三张手机场景漏检仍保留，近距离裁剪图的条件阳性不能替代原场景成功；未知主体可能框住局部或一组物体。原生受控回放未达到≥15Hz及呈现/响应头p95≤100ms目标，部分4K界面p95也超过16ms。单源8个独立目标未通过。未知主体首次发现约8秒（既有LED照片回放7813ms，平移后返回4266ms）；这不是实时性能承诺，也不是物理相机验收。
+
+旧0.5手动单目标主入口已被自动开关替换。以下TARGET协议为兼容的固定ROI/既有接口说明，不能据其历史state字段推断0.6需要手动重启自动模式。
+
 ## 0.4.0 候选与既有目标接口
 
-Ctrl+Shift+R 在 UI 中离线分析最多三个不带类别的通用主体候选；点击、1/2/3 或 Enter 确认后才成为单个固定 ROI。候选选择期间只冻结 UI 底图，原 FRAME / FRAME NEXT 继续返回实时整帧；旧有效目标在取消时保留，几何/会话变化仍使其失效。确认后使用既有 TARGET GET、FRAME TARGET 与 FRAME TARGET NEXT，不新增候选命令或响应字段。单路CPU分析通常需数秒，分屏依次分析，Esc可取消；失败/超时/无候选可改用Ctrl+R手动框选。候选可能含背景或局部，确认后输出固定矩形裁剪；不执行类别检测或跨帧跟踪，不向Agent返回类别/身份标签，框线不写入图像。
+Ctrl+Shift+R 在 UI 中离线分析最多三个不带类别的通用主体候选；点击、1/2/3 或 Enter 确认后才成为单个固定 ROI。候选选择期间只冻结 UI 底图，原 FRAME / FRAME NEXT 继续返回实时整帧；旧有效目标在取消时保留，几何/会话变化仍使其失效。确认后使用既有 TARGET GET、FRAME TARGET 与 FRAME TARGET NEXT，不新增候选命令或响应字段。单路CPU分析通常需数秒，分屏依次分析，Esc可取消；失败/超时/无候选可改用Ctrl+R手动框选。候选可能含背景或局部，确认后输出固定矩形裁剪；该候选步骤不执行类别检测或跨帧跟踪，不向Agent返回类别/身份标签，框线不写入图像。
 
 ## 请求和响应
 
@@ -62,7 +90,7 @@ View 菜单中的 Image controls 使用同一设备控制路径；隔离桌面�
 
 ## 0.2.0 固定区域目标（2026-11-11）
 
-本扩展只读取用户在窗口中选定的固定区域，不提供远程框选、自动识别或跨帧物体跟踪。原 `FRAME` / `FRAME NEXT` 的语法和整帧响应保持兼容；目标不可用时，新命令不会回退成整帧。单路和分屏各自的会话号可能相同，客户端还须核对 `mode` 和目标版本。
+本扩展读取用户明确选定的固定区域或显式启动的跟踪区域，不提供远程框选或语义/身份识别。原 `FRAME` / `FRAME NEXT` 的语法和整帧响应保持兼容；目标不可用时，新命令不会回退成整帧。单路和分屏各自的会话号可能相同，客户端还须核对 `mode` 和目标版本。
 
 ```text
 TARGET GET <session>
@@ -79,10 +107,10 @@ FRAME TARGET NEXT <PNG|JPEG|BMP> <max_age_ms> <session> <target_revision> <after
 | 字段 | 含义 |
 | --- | --- |
 | `active` | JSON 布尔值，是否存在活动区域 |
-| `state` | `fixed_roi`、`none` 或 `invalidated` |
+| `state` | `fixed_roi`、`initializing`、`tracking`、`suspect`、`lost`、`none` 或 `invalidated` |
 | `reason` | 空字符串表示活动目标或尚未选择；`cleared` 表示已清除；其他值说明失效原因，客户端不应假定枚举永不扩展 |
 | `mode` | 当前预览为 `single` 或 `split` |
-| `target_revision` | 创建、替换、清除或失效时递增的目标版本；初始值可能为 0，0 不可用于取裁剪帧 |
+| `target_revision` | 创建、启动、停止、替换、清除、丢失或失效时递增的目标版本；单纯移动不递增；初始值可能为 0，0 不可用于取裁剪帧 |
 | `view_revision` | 目标绑定的几何处理版本；非活动状态下不是当前画面的实时几何快照 |
 
 活动时另包含 `selection_sequence`、`selection_received_utc_filetime`（选择底图的序号与接收时间）、`frame_width`、`frame_height`、`x`、`y`、`width`、`height`、`slot`、`source_id_utf8_base64`、`zoom_percent`、`mirror`（JSON 布尔值）、`focus_x`、`focus_y`。设备标识为对应源 moniker 的 UTF-8 Base64；单路 `slot=-1`，分屏为从 0 开始的槽位编号。缩放、镜像与焦点为选择时的状态。
@@ -96,6 +124,8 @@ FRAME TARGET NEXT <PNG|JPEG|BMP> <max_age_ms> <session> <target_revision> <after
 ```text
 target_revision=... view_revision=... frame_width=... frame_height=...
 roi_x=... roi_y=... roi_width=... roi_height=... slot=... source_id_utf8_base64=...
+position_revision=... tracking_sequence=... source_sequence=...
+source_received_utc_filetime=... tracking_score=... tracking_state=...
 ```
 
 实际响应为一行，上述换行仅用于排版。`width/height` 是裁剪输出尺寸；`frame_width/height` 是裁剪前有效帧尺寸。整帧 `id_utf8_base64` 保持原含义（分屏为 `TYcapture-AI:split`），`source_id_utf8_base64` 指向所选槽位设备。ROI 框是界面辅助线，不写入返回图像、截图或录像。

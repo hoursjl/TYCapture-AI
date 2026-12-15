@@ -33,6 +33,9 @@
 #include "focus_selection.h"
 #include "candidate_selection.h"
 #include "focus_candidate_worker.h"
+#include "tracking_controller.h"
+#include "auto_tracking_controller.h"
+#include "online_update.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -122,10 +125,13 @@ constexpr UINT kExternalDuringRecord = 240;
 constexpr UINT kWindowlessPreview = 241;
 constexpr UINT kCrosshair = 242;
 constexpr UINT kHelpContents = 243;
-constexpr UINT kHelpPdf = 268;
 constexpr UINT kFocusSelect = 269;
 constexpr UINT kFocusClear = 270;
 constexpr UINT kFocusCandidates = 271;
+constexpr UINT kFocusTrackStart = 272;
+constexpr UINT kFocusTrackStop = 273;
+constexpr UINT kPreviewTone = 274;
+constexpr UINT kCheckForUpdate = 275;
 constexpr UINT kHelpAbout = 244;
 constexpr UINT kRememberControls = 246;
 constexpr UINT kSnapshotTimestamp = 247;
@@ -148,13 +154,14 @@ constexpr UINT_PTR kStartupTimer = 4;
 constexpr UINT_PTR kStillTimer = 5;
 constexpr UINT_PTR kExternalTimer = 6;
 constexpr UINT_PTR kRecordIndicatorTimer = 7;
+constexpr UINT_PTR kUpdateTimer = 8;
 constexpr UINT kStartupCommand = WM_APP + 1;
 HWND list, audio_list, format_list, display, status, exit_fullscreen, show_title, recording_info;
 HWND record_indicator = nullptr;
 bool record_indicator_active = false;
 bool record_indicator_on = false;
 HBRUSH record_red_brush = nullptr;
-HMENU main_menu, file_menu, view_menu, aspect_menu, monitor_menu, flip_menu, capture_menu, audio_mixer_menu, audio_codec_menu, video_codec_menu, avi_master_menu, help_menu;
+HMENU main_menu, file_menu, view_menu, aspect_menu, monitor_menu, flip_menu, renderer_menu, capture_menu, audio_mixer_menu, audio_codec_menu, video_codec_menu, avi_master_menu, help_menu;
 WINDOWPLACEMENT window_placement{sizeof(WINDOWPLACEMENT)};
 LONG_PTR window_style = 0;
 LONG_PTR chrome_bits = 0;
@@ -240,6 +247,30 @@ LRESULT active_audio = 0;
 LRESULT active_compressor = 0;
 tycapture::Preview preview;
 tycapture::FocusTarget focus_target;
+std::unique_ptr<tycapture::TrackingController> tracking_controller;
+std::unique_ptr<tycapture::AutoTrackingController> auto_tracking_controller;
+std::uint64_t auto_input_sequence=0,auto_source_session=0,auto_view_revision=0;
+bool auto_source_split=false,auto_source_paused=false;
+bool automatic_tracking_enabled() { return auto_tracking_controller && auto_tracking_controller->enabled(); }
+std::shared_ptr<const tycapture::TrackingAnalyzedResult> tracking_render;
+tycapture::VideoFrame tracking_initial_frame;
+tycapture::VideoFrame tracking_scaled_frame;
+std::uint64_t tracking_scaled_generation=0, tracking_scaled_sequence=0, tracking_scaled_tick=0;
+tycapture::VideoFrameSource tracking_requested_source;
+bool tracking_requested = false;
+std::uint64_t tracking_input_sequence = 0;
+
+bool tracking_live() {
+    const auto state=focus_target.snapshot().tracking_state;
+    return state==tycapture::TrackingState::Initializing || state==tycapture::TrackingState::Tracking ||
+        state==tycapture::TrackingState::Suspect;
+}
+
+void cancel_focus_tracking(const char* reason) {
+    if (tracking_controller && (tracking_requested || tracking_live())) tracking_controller->cancel(reason);
+    tracking_requested=false; tracking_render.reset(); tracking_initial_frame={}; tracking_input_sequence=0;
+    tracking_scaled_frame={}; tracking_scaled_sequence=0;
+}
 tycapture::FocusSelection focus_selection;
 tycapture::CandidateSelection candidate_selection;
 std::unique_ptr<tycapture::FocusCandidateWorker> candidate_worker;
@@ -271,22 +302,160 @@ tycapture::PipeServer::Options agent_pipe_options() {
 }
 tycapture::PipeServer agent_pipe({}, agent_pipe_options());
 tycapture::SnapshotWorker snapshot_worker;
+tycapture::PreviewTone preview_tone;
+std::array<unsigned char, 256> preview_tone_curve{};
+std::shared_ptr<tycapture::UpdateTask> update_task, ready_update;
+const UINT setup_close_message = RegisterWindowMessageW(tycapture::kSetupCloseMessageName);
+bool downloading_update = false;
+unsigned int last_download_percent = 0;
 struct SplitSetupResult { unsigned int slots = 2; std::vector<std::wstring> ids; };
+SplitSetupResult last_split_setup;
 INT_PTR CALLBACK split_setup_dialog(HWND dialog, UINT message, WPARAM wp, LPARAM lp);
 void cancel_focus_selection(HWND hwnd);
 void cancel_focus_candidates(HWND hwnd);
 void sync_focus_target(HWND hwnd);
 bool focus_pointer_message(HWND hwnd, const MSG& message);
 
+void load_preview_tone() {
+    DWORD packed = 0, size = sizeof(packed);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\TYcapture-AI", L"PreviewTone", RRF_RT_REG_DWORD,
+                     nullptr, &packed, &size) != ERROR_SUCCESS) return;
+    const tycapture::PreviewTone tone{static_cast<int>(LOWORD(packed)), static_cast<int>(HIWORD(packed))};
+    if (!tone.valid()) return;
+    preview_tone = tone;
+    preview_tone_curve = tone.lookup();
+}
+
+void change_preview_tone(HWND hwnd, tycapture::PreviewTone tone) {
+    if (!tone.valid() || (tone.gamma == preview_tone.gamma && tone.white == preview_tone.white)) return;
+    preview_tone = tone;
+    preview_tone_curve = tone.lookup();
+    sync_focus_target(hwnd);
+    InvalidateRect(display, nullptr, FALSE);
+}
+
+LSTATUS save_preview_tone() {
+    const DWORD packed = MAKELONG(preview_tone.gamma, preview_tone.white);
+    return RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\TYcapture-AI", L"PreviewTone", REG_DWORD,
+                           &packed, sizeof(packed));
+}
+
 void stop_split_preview(HWND hwnd) {
     (void)hwnd;
     if (!split_preview_active) return;
+    cancel_focus_tracking("source_stopped");
     if (split_recording) { split_audio_capture.stop(); split_recorder.stop(); split_recording = false; }
     split_capture.stop();
     split_frame = {};
     split_preview_active = false;
     InvalidateRect(display, nullptr, TRUE);
     SetWindowTextW(status, L"Split preview stopped");
+}
+
+bool preview_reconfiguration_busy() {
+    return preview.recording() || split_recording || record_starting || record_stopping || monitor_transition ||
+        timed_running || still_pending || still_encoding || external_listening || external_encoding ||
+        snapshot_worker.busy();
+}
+
+void offer_update_install(HWND hwnd) {
+    if (preview_reconfiguration_busy()) {
+        MessageBoxW(hwnd, L"新版已下载。请结束录像或截图任务，然后从帮助菜单安装更新。", L"在线更新", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (MessageBoxW(hwnd, L"新版已通过校验。打开安装向导？安装向导会提示关闭正在运行的 TYcapture-AI。", L"在线更新",
+                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return;
+    // The confirmation dialog pumps messages, so recheck the capture state before closing.
+    if (preview_reconfiguration_busy()) {
+        SetWindowTextW(status, L"采集任务进行中，请稍后安装更新");
+        return;
+    }
+    if (tycapture::launch_update(*ready_update)) {
+        ready_update.reset();
+        SetWindowTextW(status, L"更新安装向导已打开");
+    } else {
+        SetWindowTextW(status, L"无法打开安装向导，可从帮助菜单重试");
+    }
+}
+
+void start_update_check(HWND hwnd) {
+    if (ready_update) {
+        offer_update_install(hwnd);
+        return;
+    }
+    if (update_task) return;
+    if (SetTimer(hwnd, kUpdateTimer, 200, nullptr)) update_task = tycapture::check_for_update();
+    if (!update_task) {
+        KillTimer(hwnd, kUpdateTimer);
+        SetWindowTextW(status, L"无法启动更新检查");
+        return;
+    }
+    EnableMenuItem(help_menu, kCheckForUpdate, MF_BYCOMMAND | MF_GRAYED);
+    SetWindowTextW(status, L"正在检查 GitHub 上的更新…");
+}
+
+void poll_update(HWND hwnd) {
+    if (!update_task) return;
+    if (!update_task->completed.load(std::memory_order_acquire)) {
+        const auto percent = update_task->percent.load(std::memory_order_relaxed);
+        if (downloading_update && percent != last_download_percent) {
+            last_download_percent = percent;
+            const auto progress = std::wstring(L"正在下载更新… ") + std::to_wstring(percent) + L"%";
+            SetWindowTextW(status, progress.c_str());
+        }
+        return;
+    }
+
+    KillTimer(hwnd, kUpdateTimer);
+    auto completed = std::move(update_task);
+    const bool downloaded = std::exchange(downloading_update, false);
+    EnableMenuItem(help_menu, kCheckForUpdate, MF_BYCOMMAND | MF_ENABLED);
+    if (FAILED(completed->result)) {
+        wchar_t error[160];
+        if (!downloaded && completed->result == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+            SetWindowTextW(status, L"GitHub 暂无可在线安装的正式版本");
+        } else {
+            swprintf_s(error, L"%ls失败（0x%08lX）", downloaded ? L"下载或校验更新" : L"检查更新",
+                       static_cast<unsigned long>(completed->result));
+            SetWindowTextW(status, error);
+        }
+        return;
+    }
+    if (completed->result == S_FALSE) {
+        SetWindowTextW(status, L"当前已是最新版本");
+        return;
+    }
+    if (downloaded) {
+        ready_update = std::move(completed);
+        SetWindowTextW(status, L"更新已下载，可从帮助菜单安装");
+        offer_update_install(hwnd);
+        return;
+    }
+    const auto& version = completed->release.version;
+    const auto prompt = L"发现 TYcapture-AI " + std::wstring(version.begin(), version.end()) + L"，现在下载？";
+    SetWindowTextW(status, L"发现新版");
+    EnableMenuItem(help_menu, kCheckForUpdate, MF_BYCOMMAND | MF_GRAYED);
+    if (MessageBoxW(hwnd, prompt.c_str(), L"在线更新", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES &&
+        SetTimer(hwnd, kUpdateTimer, 200, nullptr)) {
+        update_task = tycapture::download_update(std::move(completed->release));
+        if (update_task) {
+            last_download_percent = 0;
+            downloading_update = true;
+            SetWindowTextW(status, L"正在下载更新…");
+            return;
+        }
+        KillTimer(hwnd, kUpdateTimer);
+        SetWindowTextW(status, L"无法启动更新下载");
+    }
+    EnableMenuItem(help_menu, kCheckForUpdate, MF_BYCOMMAND | MF_ENABLED);
+}
+
+HRESULT start_selected_preview() {
+    const LRESULT selected = SendMessageW(list, CB_GETCURSEL, 0, 0);
+    if (selected < 0 || static_cast<size_t>(selected) >= devices.size()) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    const HRESULT hr = preview.start(devices[static_cast<size_t>(selected)].id, display);
+    active_device = SUCCEEDED(hr) ? selected : CB_ERR;
+    return hr;
 }
 
 // Return whether any recording-related state is currently active.
@@ -327,20 +496,83 @@ HRESULT launch_split_preview(const std::vector<std::wstring>& ids, unsigned int 
     return S_OK;
 }
 
+// Restore the previous source if the requested capture graph cannot start.
+HRESULT switch_to_split_preview(HWND hwnd, const std::vector<std::wstring>& ids, unsigned int slots) {
+    if (preview_reconfiguration_busy()) return VFW_E_WRONG_STATE;
+    const std::wstring prior_single = preview.running() ? preview.device_id() : L"";
+    const std::wstring prior_monitor = preview.audio_monitoring() ? preview.monitor_audio_id() : L"";
+    std::vector<std::wstring> prior_split;
+    const unsigned int prior_slots = split_preview_active ? split_capture.slots() : 0;
+    for (unsigned int slot = 0; slot < prior_slots; ++slot) {
+        tycapture::SplitSlotStatus source{};
+        if (!split_capture.slot_status(slot, source)) return E_FAIL;
+        prior_split.push_back(source.device_id);
+    }
+    if (prior_slots == slots && prior_split == ids) return S_FALSE;
+    if (split_preview_active) stop_split_preview(hwnd);
+    else if (preview.running()) preview.stop();
+    const HRESULT hr = launch_split_preview(ids, slots);
+    if (FAILED(hr)) {
+        if (prior_slots) launch_split_preview(prior_split, prior_slots);
+        else if (!prior_single.empty()) {
+            HRESULT restored = preview.start(prior_single, display);
+            if (SUCCEEDED(restored) && !prior_monitor.empty()) restored = preview.set_audio_monitor(prior_monitor, preview.session_id());
+            active_device = SUCCEEDED(restored) ? SendMessageW(list, CB_GETCURSEL, 0, 0) : CB_ERR;
+        }
+    } else if (!prior_monitor.empty()) {
+        SetWindowTextW(status, L"分屏预览已启动；音频监听已停止");
+    }
+    if (SUCCEEDED(hr)) last_split_setup = {slots, ids};
+    return hr;
+}
+
+HRESULT switch_to_single_preview(HWND hwnd) {
+    if (preview_reconfiguration_busy()) return VFW_E_WRONG_STATE;
+    if (!split_preview_active && preview.running()) return S_FALSE;
+    std::vector<std::wstring> prior_split;
+    const unsigned int prior_slots = split_preview_active ? split_capture.slots() : 0;
+    for (unsigned int slot = 0; slot < prior_slots; ++slot) {
+        tycapture::SplitSlotStatus source{};
+        if (!split_capture.slot_status(slot, source)) return E_FAIL;
+        prior_split.push_back(source.device_id);
+    }
+    if (split_preview_active) stop_split_preview(hwnd);
+    const HRESULT hr = start_selected_preview();
+    if (FAILED(hr) && prior_slots) launch_split_preview(prior_split, prior_slots);
+    return hr;
+}
+
 HRESULT start_split_preview(HWND hwnd, unsigned int slots) {
-    (void)hwnd;
     if (devices.size() < slots) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    if (split_preview_active && split_capture.slots() == slots) return S_FALSE;
     std::vector<std::wstring> ids;
     ids.reserve(slots);
-    for (unsigned int i = 0; i < slots; ++i) ids.push_back(devices[i].id);
-    return launch_split_preview(ids, slots);
+    if (last_split_setup.slots == slots && last_split_setup.ids.size() == slots &&
+        std::all_of(last_split_setup.ids.begin(), last_split_setup.ids.end(), [](const std::wstring& id) {
+            return std::any_of(devices.begin(), devices.end(), [&](const tycapture::VideoDevice& device) { return device.id == id; });
+        })) ids = last_split_setup.ids;
+    else {
+        const LRESULT selected = SendMessageW(list, CB_GETCURSEL, 0, 0);
+        if (selected >= 0 && static_cast<size_t>(selected) < devices.size()) ids.push_back(devices[static_cast<size_t>(selected)].id);
+        for (const auto& device : devices) if (ids.size() < slots && std::find(ids.begin(), ids.end(), device.id) == ids.end()) ids.push_back(device.id);
+    }
+    return switch_to_split_preview(hwnd, ids, slots);
 }
 
 HRESULT configure_split_preview(HWND hwnd) {
     if (devices.size() < 2) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-    SplitSetupResult result{2, {}};
+    SplitSetupResult result = last_split_setup;
+    if (result.slots > devices.size()) result = {2, {}};
+    if (split_preview_active) {
+        result.slots = split_capture.slots();
+        for (unsigned int slot = 0; slot < result.slots; ++slot) {
+            tycapture::SplitSlotStatus source{};
+            if (!split_capture.slot_status(slot, source)) return E_FAIL;
+            result.ids.push_back(source.device_id);
+        }
+    }
     if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_SPLIT_SETUP), hwnd, split_setup_dialog, reinterpret_cast<LPARAM>(&result)) != IDOK) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    return launch_split_preview(result.ids, result.slots);
+    return switch_to_split_preview(hwnd, result.ids, result.slots);
 }
 
 void sync_pause_display() {
@@ -465,7 +697,18 @@ public:
         if (!destination || width <= 0 || height <= 0) return;
         memory_ = CreateCompatibleDC(destination);
         if (!memory_) return;
-        bitmap_ = CreateCompatibleBitmap(destination, width, height);
+        if (preview_tone.active()) {
+            BITMAPINFO info{};
+            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            bitmap_ = CreateDIBSection(memory_, &info, DIB_RGB_COLORS, &pixels_, nullptr, 0);
+        } else {
+            bitmap_ = CreateCompatibleBitmap(destination, width, height);
+        }
         if (!bitmap_) return;
         original_ = SelectObject(memory_, bitmap_);
         if (!original_ || original_ == HGDI_ERROR) return;
@@ -481,13 +724,80 @@ public:
     VideoPaintBuffer(const VideoPaintBuffer&) = delete;
     VideoPaintBuffer& operator=(const VideoPaintBuffer&) = delete;
     HDC dc() const { return ready_ ? memory_ : nullptr; }
+    void discard() { ready_=false; }
+    void apply_tone(const RECT& video) {
+        if (!pixels_) return;
+        RECT clipped{};
+        if (!IntersectRect(&clipped, &bounds_, &video)) return;
+        // Flush GDI before writing to the DIB and before drawing annotations over it.
+        GdiFlush();
+        const size_t stride = static_cast<size_t>(bounds_.right - bounds_.left) * 4;
+        for (long y = clipped.top; y < clipped.bottom; ++y) {
+            auto* pixel = static_cast<unsigned char*>(pixels_) + static_cast<size_t>(y - bounds_.top) * stride +
+                          static_cast<size_t>(clipped.left - bounds_.left) * 4;
+            for (long x = clipped.left; x < clipped.right; ++x, pixel += 4) {
+                pixel[0] = preview_tone_curve[pixel[0]];
+                pixel[1] = preview_tone_curve[pixel[1]];
+                pixel[2] = preview_tone_curve[pixel[2]];
+            }
+        }
+    }
 private:
     HDC destination_ = nullptr, memory_ = nullptr;
     HBITMAP bitmap_ = nullptr;
     HGDIOBJ original_ = nullptr;
+    void* pixels_ = nullptr;
     RECT bounds_{};
     bool ready_ = false;
 };
+
+bool draw_tracking_frame(HDC dc,const RECT& bounds,const RECT& rect,const tycapture::VideoFrame* frame,std::uint64_t generation=0) {
+    if (!frame) return tycapture::draw_paused_frame(dc,bounds,rect,nullptr,false);
+    const long width=rect.right-rect.left,height=rect.bottom-rect.top;
+    if (width<=0 || height<=0 || frame->width<=0 || frame->height<=0) return false;
+    if (!generation) generation=focus_target.snapshot().tracking_generation;
+    try {
+        auto& scaled=tracking_scaled_frame;
+        if (scaled.width!=width || scaled.height!=height || tracking_scaled_generation!=generation ||
+            tracking_scaled_sequence!=frame->sequence || tracking_scaled_tick!=frame->received_tick) {
+            const long stride=(width*3+3)&~3L;
+            // Bilinear preview resampling leaves inference and Agent source pixels intact.
+            struct HorizontalSample { long first,second,weight; };
+            std::vector<HorizontalSample> horizontal(static_cast<size_t>(width));
+            // Reuse each horizontal coordinate across every output row.
+            for(long x=0;x<width;++x) {
+                const auto sx=(std::max)(0LL,(static_cast<long long>(2*x+1)*frame->width*128/width)-128);
+                const long first=(std::min)(frame->width-1,static_cast<long>(sx/256));
+                horizontal[x]={first*3,(std::min)(frame->width-1,first+1)*3,static_cast<long>(sx%256)};
+            }
+            // Allocate the plan first so an OOM cannot invalidate the previous cache.
+            scaled.pixels.resize(static_cast<size_t>(stride)*height);
+            for (long y=0;y<height;++y) {
+                const auto sy=(std::max)(0LL,(static_cast<long long>(2*y+1)*frame->height*128/height)-128);
+                const long y0=(std::min)(frame->height-1,static_cast<long>(sy/256));
+                const long y1=(std::min)(frame->height-1,y0+1),fy=static_cast<long>(sy%256);
+                const auto* row0=frame->pixels.data()+static_cast<size_t>(frame->bottom_up ? frame->height-1-y0 : y0)*frame->stride;
+                const auto* row1=frame->pixels.data()+static_cast<size_t>(frame->bottom_up ? frame->height-1-y1 : y1)*frame->stride;
+                auto* output=scaled.pixels.data()+static_cast<size_t>(y)*stride;
+                for (long x=0;x<width;++x) {
+                    const auto& sample=horizontal[x];
+                    const long x0=sample.first,x1=sample.second,fx=sample.weight;
+                    for (long c=0;c<3;++c) {
+                        const long top=row0[x0+c]*(256-fx)+row0[x1+c]*fx;
+                        const long bottom=row1[x0+c]*(256-fx)+row1[x1+c]*fx;
+                        output[x*3+c]=static_cast<unsigned char>((top*(256-fy)+bottom*fy+32768)/65536);
+                    }
+                }
+            }
+            scaled.width=width;scaled.height=height;scaled.stride=stride;scaled.bottom_up=false;
+            tracking_scaled_generation=generation;tracking_scaled_sequence=frame->sequence;tracking_scaled_tick=frame->received_tick;
+        }
+        FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;
+        info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=24;info.bmiHeader.biCompression=BI_RGB;
+        return SetDIBitsToDevice(dc,rect.left,rect.top,width,height,0,0,0,height,scaled.pixels.data(),&info,DIB_RGB_COLORS)!=0;
+    } catch (const std::bad_alloc&) { return tycapture::draw_paused_frame(dc,bounds,rect,frame,false); }
+}
 
 LRESULT CALLBACK display_subclass_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     // Owner drawing replaces the entire surface; a separate erase would flash.
@@ -498,16 +808,17 @@ LRESULT CALLBACK display_subclass_proc(HWND hwnd, UINT message, WPARAM wp, LPARA
         if (split_preview_active) {
             double focus_x = 0.5, focus_y = 0.5;
             const int slot = split_focus_from_point(pt, focus_x, focus_y);
-            if (slot >= 0 && !focus_target.snapshot().active)
+            if (slot >= 0 && !focus_target.snapshot().active && !tracking_live() && !tracking_requested && !automatic_tracking_enabled())
                 split_capture.set_zoom_focus(static_cast<unsigned int>(slot), focus_x, focus_y);
         } else if (preview.running()) {
             double focus_x = 0.5, focus_y = 0.5;
-            if (!focus_target.snapshot().active && preview_focus_from_point(pt, focus_x, focus_y)) preview.set_zoom_focus(focus_x, focus_y);
+            if (!focus_target.snapshot().active && !tracking_live() && !tracking_requested && !automatic_tracking_enabled() && preview_focus_from_point(pt, focus_x, focus_y)) preview.set_zoom_focus(focus_x, focus_y);
         }
         return DefSubclassProc(hwnd, message, wp, lp);
     }
     if (message == WM_MOUSEWHEEL) {
         if (candidate_selection.active()) return 0;
+        cancel_focus_tracking("view_changed");
         if (split_preview_active) {
             POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(hwnd, &point);
@@ -694,10 +1005,36 @@ HRESULT load_user_renderer_settings() {
     RegCloseKey(key);
     if (hr != S_OK) return hr;
     hr = preview.set_windowless_preview(settings.windowless);
-    if (SUCCEEDED(hr) && settings.windowless) hr = preview.set_crosshair(settings.crosshair);
+    if (SUCCEEDED(hr)) hr = preview.set_crosshair(settings.crosshair);
     if (SUCCEEDED(hr)) {
-        CheckMenuItem(view_menu, kWindowlessPreview, MF_BYCOMMAND | (settings.windowless ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(renderer_menu, kWindowlessPreview, MF_BYCOMMAND | (settings.windowless ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(view_menu, kCrosshair, MF_BYCOMMAND | (settings.crosshair ? MF_CHECKED : MF_UNCHECKED));
+    }
+    return hr;
+}
+
+// A renderer change rebuilds only the preview graph and keeps its audio monitor.
+HRESULT switch_renderer(bool windowless, bool crosshair) {
+    if (preview_reconfiguration_busy() || split_preview_active) return VFW_E_WRONG_STATE;
+    const bool old_windowless = preview.windowless_preview_requested();
+    const bool old_crosshair = preview.crosshair_enabled();
+    if (windowless == old_windowless) return preview.set_crosshair(crosshair);
+    const std::wstring device = preview.running() ? preview.device_id() : L"";
+    const std::wstring monitor = preview.audio_monitoring() ? preview.monitor_audio_id() : L"";
+    if (!device.empty()) preview.stop();
+    HRESULT hr = preview.set_windowless_preview(windowless);
+    if (SUCCEEDED(hr)) hr = preview.set_crosshair(crosshair);
+    if (SUCCEEDED(hr) && !device.empty()) hr = preview.start(device, display);
+    if (SUCCEEDED(hr) && !monitor.empty()) hr = preview.set_audio_monitor(monitor, preview.session_id());
+    if (FAILED(hr)) {
+        preview.stop();
+        preview.set_windowless_preview(old_windowless);
+        preview.set_crosshair(old_crosshair);
+        if (!device.empty()) {
+            HRESULT restored = preview.start(device, display);
+            if (SUCCEEDED(restored) && !monitor.empty()) restored = preview.set_audio_monitor(monitor, preview.session_id());
+            if (FAILED(restored)) active_device = CB_ERR;
+        }
     }
     return hr;
 }
@@ -967,8 +1304,14 @@ INT_PTR CALLBACK split_setup_dialog(HWND dialog, UINT message, WPARAM wp, LPARAM
         for (size_t i = 0; i < devices.size(); ++i) {
             for (int id : {IDC_SPLIT_SLOT1, IDC_SPLIT_SLOT2, IDC_SPLIT_SLOT3, IDC_SPLIT_SLOT4}) SendDlgItemMessageW(dialog, id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(devices[i].name.c_str()));
         }
-        for (int id : {IDC_SPLIT_SLOT1, IDC_SPLIT_SLOT2, IDC_SPLIT_SLOT3, IDC_SPLIT_SLOT4}) SendDlgItemMessageW(dialog, id, CB_SETCURSEL, 0, 0);
+        for (unsigned int slot = 0; slot < 4; ++slot) {
+            const auto match = slot < result->ids.size() ?
+                std::find_if(devices.begin(), devices.end(), [&](const tycapture::VideoDevice& item) { return item.id == result->ids[slot]; }) : devices.end();
+            const LRESULT selected = match == devices.end() ? static_cast<LRESULT>((std::min)(static_cast<size_t>(slot), devices.size() - 1)) : match - devices.begin();
+            SendDlgItemMessageW(dialog, IDC_SPLIT_SLOT1 + slot, CB_SETCURSEL, selected, 0);
+        }
         CheckRadioButton(dialog, IDC_SPLIT_LAYOUT2, IDC_SPLIT_LAYOUT4, result->slots == 4 ? IDC_SPLIT_LAYOUT4 : IDC_SPLIT_LAYOUT2);
+        EnableWindow(GetDlgItem(dialog, IDC_SPLIT_LAYOUT4), devices.size() >= 4);
         EnableWindow(GetDlgItem(dialog, IDC_SPLIT_SLOT3), result->slots == 4); EnableWindow(GetDlgItem(dialog, IDC_SPLIT_SLOT4), result->slots == 4);
         return TRUE;
     }
@@ -1260,10 +1603,29 @@ void refresh_audio_mixer_menu() {
     }
 }
 
+void finish_recording_tracking_window(std::uint64_t generation,std::uint64_t revision,std::uint64_t source_tick) {
+    const auto now=GetTickCount64();
+    const auto& target=focus_target.snapshot();
+    if (!generation || target.tracking_generation!=generation || target.target_revision!=revision ||
+        target.source_received_tick!=source_tick || now<source_tick || now-source_tick<300) return;
+    // Attribute only the unchanged generation that expired during this recording start.
+    focus_target.expire(now);
+    if (focus_target.snapshot().tracking_state==tycapture::TrackingState::Lost && focus_target.snapshot().reason=="tracking_timeout") {
+        tracking_render.reset(); tracking_initial_frame={}; tracking_scaled_frame={}; tracking_scaled_sequence=0;
+        SetWindowTextW(status,L"录制启动期间跟踪已超时，请重新框选；建议先录制再启动跟踪");
+        InvalidateRect(display,nullptr,FALSE);
+    }
+}
+
 HRESULT start_recording_path(HWND hwnd, const std::wstring& path, tycapture::RecordingFormat format) {
     if (record_starting || record_stopping || monitor_transition) return VFW_E_WRONG_STATE;
     if (!preview.running() && !split_preview_active) return VFW_E_NOT_CONNECTED;
     if (preview.recording()) return VFW_E_WRONG_STATE;
+    const auto recording_begin=GetTickCount64();
+    const auto tracking_tick=focus_target.snapshot().source_received_tick;
+    const auto tracking_generation=tracking_live() && tracking_tick<=recording_begin && recording_begin-tracking_tick<300 ?
+        focus_target.snapshot().tracking_generation : 0;
+    const auto tracking_revision=focus_target.snapshot().target_revision;
     const LRESULT selected = SendMessageW(audio_list, CB_GETCURSEL, 0, 0);
     std::wstring audio;
     if (!selected_audio_id(selected, audio)) return E_INVALIDARG;
@@ -1299,6 +1661,7 @@ HRESULT start_recording_path(HWND hwnd, const std::wstring& path, tycapture::Rec
             recording_path.clear();
         }
         record_starting = false;
+        finish_recording_tracking_window(tracking_generation,tracking_revision,tracking_tick);
         return split_hr;
     }
     recording_path = path;
@@ -1319,6 +1682,7 @@ HRESULT start_recording_path(HWND hwnd, const std::wstring& path, tycapture::Rec
         recording_path.clear();
     }
     record_starting = false;
+    finish_recording_tracking_window(tracking_generation,tracking_revision,tracking_tick);
     return hr;
 }
 
@@ -1381,11 +1745,32 @@ RECT focus_display_rect() {
     return split_preview_active ? client : preview.display_rect(client.right,client.bottom);
 }
 
+void draw_preview_grid(HDC dc, const RECT& bounds, const tycapture::VideoFrame* frame) {
+    if (!preview.crosshair_enabled() || !frame) return;
+    if (!split_preview_active) {
+        tycapture::draw_composition_grid(dc, bounds);
+        return;
+    }
+    // Map each source image rect from composite pixels into the display area.
+    if (frame->width <= 0 || frame->height <= 0 || frame->source_count > frame->sources.size()) return;
+    for (unsigned int i = 0; i < frame->source_count; ++i) {
+        const auto& source = frame->sources[i];
+        if (!source.sequence || IsRectEmpty(&source.image_rect)) continue;
+        const RECT image{
+            bounds.left + static_cast<LONG>(static_cast<std::int64_t>(source.image_rect.left) * (bounds.right - bounds.left) / frame->width),
+            bounds.top + static_cast<LONG>(static_cast<std::int64_t>(source.image_rect.top) * (bounds.bottom - bounds.top) / frame->height),
+            bounds.left + static_cast<LONG>(static_cast<std::int64_t>(source.image_rect.right) * (bounds.right - bounds.left) / frame->width),
+            bounds.top + static_cast<LONG>(static_cast<std::int64_t>(source.image_rect.bottom) * (bounds.bottom - bounds.top) / frame->height)
+        };
+        tycapture::draw_composition_grid(dc, image);
+    }
+}
+
 void cancel_focus_selection(HWND hwnd) {
     if (!focus_selection.armed()) return;
     focus_selection.cancel();
     if (GetCapture()==hwnd) ReleaseCapture();
-    if (preview.running()) preview.set_software_presentation(candidate_selection.active() || focus_target.snapshot().active);
+    if (preview.running()) preview.set_software_presentation(preview_tone.active() || candidate_selection.active() || focus_target.snapshot().active || preview.crosshair_enabled());
     InvalidateRect(display,nullptr,FALSE);
 }
 
@@ -1396,7 +1781,7 @@ void cancel_focus_candidates(HWND) {
     SetWindowTextW(status,candidate_previous_status.c_str());
     candidate_previous_status.clear();
     candidate_progress_text.clear();
-    if (preview.running()) preview.set_software_presentation(focus_selection.armed() || focus_target.snapshot().active);
+    if (preview.running()) preview.set_software_presentation(preview_tone.active() || focus_selection.armed() || focus_target.snapshot().active || preview.crosshair_enabled());
     InvalidateRect(display,nullptr,FALSE);
 }
 
@@ -1429,6 +1814,7 @@ void update_focus_candidate_progress() {
 }
 
 HRESULT begin_focus_candidates(HWND hwnd) {
+    if (tracking_controller && tracking_controller->blocks_candidate_analysis()) return HRESULT_FROM_WIN32(ERROR_BUSY);
     if (!preview.running() && !split_preview_active) return VFW_E_NOT_CONNECTED;
     if (!split_preview_active && preview.preview_paused()) return VFW_E_WRONG_STATE;
     finish_minimal_pointer(hwnd);
@@ -1551,6 +1937,14 @@ bool candidate_pointer_message(HWND hwnd,const MSG& message) {
 void sync_focus_target(HWND hwnd) {
     const auto session=current_capture_session();
     const auto geometry=split_preview_active ? split_capture.geometry_revision() : preview.geometry_revision();
+    const bool paused=!split_preview_active && preview.preview_paused();
+    if (automatic_tracking_enabled() && (auto_source_session!=session || auto_view_revision!=geometry ||
+        auto_source_split!=split_preview_active || auto_source_paused!=paused)) {
+        auto_tracking_controller->invalidate_sources("ui_source_changed");
+        auto_input_sequence=0;tracking_scaled_sequence=0;
+        InvalidateRect(display,nullptr,FALSE);
+    }
+    auto_source_session=session;auto_view_revision=geometry;auto_source_split=split_preview_active;auto_source_paused=paused;
     const bool was_active=focus_target.snapshot().active;
     if (candidate_selection.active() && !focus_candidates_current()) {
         long width=0,height=0;
@@ -1564,17 +1958,166 @@ void sync_focus_target(HWND hwnd) {
         SetWindowTextW(status,L"候选区域已取消：画面几何或采集会话已改变");
     }
     focus_target.synchronize(split_preview_active,session,geometry);
+    if ((!split_preview_active && preview.preview_paused()) || !session) cancel_focus_tracking("source_stopped");
+    if (tracking_requested && focus_target.snapshot().tracking_state==tycapture::TrackingState::Invalidated)
+        cancel_focus_tracking("tracking_invalidated");
     if (focus_selection.armed() && (focus_selection_base.session!=session ||
         focus_selection_base.split!=split_preview_active || focus_selection_base.view_revision!=geometry))
         cancel_focus_selection(hwnd);
-    if (preview.running()) preview.set_software_presentation(candidate_selection.active() || focus_selection.armed() || focus_target.snapshot().active);
+    if (preview.running()) preview.set_software_presentation(preview_tone.active() || candidate_selection.active() || focus_selection.armed() ||
+        focus_target.snapshot().active || tracking_requested || tracking_live() || automatic_tracking_enabled() || preview.crosshair_enabled());
     if (was_active && !focus_target.snapshot().active) {
         SetWindowTextW(status,L"焦点目标已失效，请重新框选");
         InvalidateRect(display,nullptr,FALSE);
     }
 }
 
+const tycapture::VideoFrameSource* tracking_source(const tycapture::VideoFrame& frame) {
+    const auto& target=focus_target.snapshot();
+    const tycapture::VideoFrameSource* selected=nullptr;
+    if (frame.source_count>frame.sources.size()) return nullptr;
+    for (unsigned i=0;i<frame.source_count;++i) if (frame.sources[i].sequence && frame.sources[i].slot==target.slot) {
+        if (selected) return nullptr;
+        selected=&frame.sources[i];
+    }
+    return selected;
+}
+
+HRESULT acquire_tracking_frame(tycapture::VideoFrame& frame, std::uint64_t after=0) {
+    // Composite age remains legacy metadata; target freshness uses its own source.
+    return split_preview_active ? split_capture.get_frame(split_capture.session_id(),MAXUINT64,after,frame) :
+        preview.get_frame(frame,300,after);
+}
+
+void poll_automatic_tracking(HWND hwnd) {
+    if (!automatic_tracking_enabled()) return;
+    const auto now=GetTickCount64();
+    const auto previous=auto_tracking_controller->latest_frame();
+    auto_tracking_controller->poll(now);
+    if ((split_preview_active || (preview.running() && !preview.preview_paused())) && !focus_selection.armed() && !candidate_selection.active()) {
+        tycapture::VideoFrame frame;
+        if (SUCCEEDED(acquire_tracking_frame(frame,auto_input_sequence))) {
+            try {
+                const auto sequence=frame.sequence;
+                const HRESULT hr=auto_tracking_controller->submit_exclusive(std::make_unique<tycapture::VideoFrame>(std::move(frame)),now);
+                if (SUCCEEDED(hr)) auto_input_sequence=sequence;
+            } catch(const std::bad_alloc&) { /* Preserve enabled mode for the next fresh frame. */ }
+        }
+    }
+    if (previous!=auto_tracking_controller->latest_frame()) InvalidateRect(display,nullptr,FALSE);
+    // Expiry must remove boxes even when no source callback arrives.
+    if (auto_tracking_controller->latest_frame()) InvalidateRect(display,nullptr,FALSE);
+    (void)hwnd;
+}
+
+HRESULT toggle_automatic_tracking(HWND hwnd) {
+    if (automatic_tracking_enabled()) {
+        auto_tracking_controller->stop();auto_input_sequence=0;tracking_scaled_sequence=0;
+        SetWindowTextW(status,L"自动目标跟踪已关闭");
+    } else {
+        cancel_focus_candidates(hwnd);cancel_focus_selection(hwnd);cancel_focus_tracking("automatic_mode");
+        try {
+            if(!auto_tracking_controller) auto_tracking_controller=std::make_unique<tycapture::AutoTrackingController>();
+            auto_tracking_controller->set_completion_window(hwnd,tycapture::kAutoTrackingReadyMessage);
+            const HRESULT hr=auto_tracking_controller->start();if(FAILED(hr))return hr;
+        } catch(const std::bad_alloc&) { return E_OUTOFMEMORY; }
+        auto_input_sequence=0;tracking_scaled_sequence=0;
+        SetWindowTextW(status,L"自动目标跟踪已开启；目标离开后继续搜索，返回自动恢复");
+    }
+    sync_focus_target(hwnd);InvalidateRect(display,nullptr,FALSE);return S_OK;
+}
+
+HRESULT begin_focus_tracking(HWND hwnd) {
+    sync_focus_target(hwnd);
+    if (candidate_selection.active() || (candidate_worker && candidate_worker->busy())) return HRESULT_FROM_WIN32(ERROR_BUSY);
+    if (!focus_target.snapshot().active || focus_target.snapshot().tracking_state!=tycapture::TrackingState::FixedRoi ||
+        (!split_preview_active && preview.preview_paused())) return VFW_E_WRONG_STATE;
+    cancel_focus_selection(hwnd);
+    tycapture::VideoFrame frame;
+    HRESULT hr=acquire_tracking_frame(frame);
+    if (FAILED(hr)) return hr;
+    const auto* source=tracking_source(frame);
+    const auto now=GetTickCount64();
+    if (!source || source->received_tick>now || now-source->received_tick>=300) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    try {
+        if (!tracking_controller) tracking_controller=std::make_unique<tycapture::TrackingController>(focus_target);
+        tracking_controller->set_completion_window(hwnd,tycapture::kTrackingFrameReadyMessage);
+        tracking_requested_source=*source;
+        hr=tracking_controller->prepare(*source);
+        if (SUCCEEDED(hr)) {
+            tracking_requested=true; tracking_input_sequence=0; tracking_render.reset(); tracking_initial_frame={};
+            SetWindowTextW(status,L"正在准备跟踪，当前焦点仍固定");
+        }
+    } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+      catch (...) { return E_FAIL; }
+    return hr;
+}
+
+void poll_focus_tracking(HWND hwnd) {
+    if (!tracking_controller) return;
+    const auto before=focus_target.snapshot().tracking_state;
+    const auto now=GetTickCount64();
+    tracking_controller->poll(now);
+    if (tracking_requested || tracking_live()) {
+        tycapture::VideoFrame frame;
+        const HRESULT frame_hr=acquire_tracking_frame(frame,tracking_input_sequence);
+        if (SUCCEEDED(frame_hr)) {
+            const auto* source=tracking_source(frame);
+            const auto& expected=tracking_requested_source;
+            if (!source || source->session!=expected.session || source->source_id!=expected.source_id ||
+                source->slot!=expected.slot || source->view_revision!=expected.view_revision ||
+                source->width!=expected.width || source->height!=expected.height || !EqualRect(&source->image_rect,&expected.image_rect)) {
+                cancel_focus_tracking("source_changed"); focus_target.invalidate("source_changed");
+            } else {
+                focus_target.synchronize_source(*source);
+                if (tracking_controller->ready()) {
+                    const HRESULT hr=tracking_controller->begin(frame,now);
+                    if (hr==S_OK) {
+                        tracking_input_sequence=frame.sequence;
+                        // Freeze initialization input until the first analyzed pair arrives.
+                        tracking_initial_frame=std::move(frame);
+                        InvalidateRect(display,nullptr,FALSE);
+                    } else if (FAILED(hr) && hr!=HRESULT_FROM_WIN32(ERROR_TIMEOUT)) {
+                        cancel_focus_tracking("initialization_failed");
+                        SetWindowTextW(status,L"无法开始跟踪，请检查区域纹理和大小后重试");
+                    }
+                } else if (tracking_live()) {
+                    const auto sequence=frame.sequence;
+                    try {
+                        // get_frame created this local vector; no mutable alias escapes UI.
+                        const HRESULT hr=tracking_controller->submit_exclusive(std::make_unique<tycapture::VideoFrame>(std::move(frame)),now);
+                        if (SUCCEEDED(hr)) tracking_input_sequence=sequence;
+                    } catch (const std::bad_alloc&) { cancel_focus_tracking("out_of_memory"); }
+                }
+            }
+        }
+    }
+    const auto state=focus_target.snapshot().tracking_state;
+    if (tracking_live()) {
+        auto analyzed=tracking_controller->latest_preview();
+        if (analyzed && (!tracking_render || analyzed->frame->sequence>tracking_render->frame->sequence)) {
+            tracking_render=std::move(analyzed); tracking_initial_frame={};
+            InvalidateRect(display,nullptr,FALSE);
+        }
+    } else { tracking_render.reset(); tracking_initial_frame={}; tracking_scaled_frame={}; tracking_scaled_sequence=0; }
+    if (before!=state) {
+        const wchar_t* text=state==tycapture::TrackingState::Initializing ? L"正在初始化跟踪，暂不提供有效裁剪" :
+            state==tycapture::TrackingState::Tracking ? L"正在跟踪所选目标" :
+            state==tycapture::TrackingState::Suspect ? L"目标校验中，暂不提供有效裁剪" :
+            state==tycapture::TrackingState::Lost ? L"目标已丢失，请重新框选" :
+            state==tycapture::TrackingState::FixedRoi ? L"跟踪初始化失败，已恢复固定焦点" : L"跟踪已失效，请重新框选";
+        SetWindowTextW(status,text); InvalidateRect(display,nullptr,FALSE);
+    }
+    if (tracking_requested && !tracking_controller->blocks_candidate_analysis() && !tracking_live()) {
+        tracking_requested=false;
+        if (FAILED(tracking_controller->last_error()) && state==tycapture::TrackingState::FixedRoi)
+            SetWindowTextW(status,L"跟踪准备或初始化失败，当前焦点仍固定；请检查纹理后重试");
+    }
+    sync_focus_target(hwnd);
+}
+
 HRESULT begin_focus_selection(HWND hwnd) {
+    cancel_focus_tracking("reselected");
     cancel_focus_candidates(hwnd);
     if (!preview.running() && !split_preview_active) return VFW_E_NOT_CONNECTED;
     if (!split_preview_active && preview.preview_paused()) return VFW_E_WRONG_STATE;
@@ -1680,10 +2223,10 @@ HRESULT copy_snapshot(HWND hwnd, tycapture::VideoFrame& frame) {
     return FAILED(hr) ? hr : tycapture::copy_frame_to_clipboard(hwnd, frame);
 }
 
-HRESULT open_help(HWND hwnd, bool pdf = false) {
+HRESULT open_help(HWND hwnd) {
     try {
         std::wstring path;
-        const HRESULT exported = tycapture::embedded_help_path(pdf, path);
+        const HRESULT exported = tycapture::embedded_help_path(path);
         if (FAILED(exported)) return exported;
         SHELLEXECUTEINFOW info{};
         info.cbSize = sizeof(info); info.hwnd = hwnd; info.lpVerb = L"open";
@@ -1769,6 +2312,15 @@ void refresh() {
 }
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+    if (setup_close_message && message == setup_close_message) {
+        if (!IsWindowEnabled(hwnd) || preview_reconfiguration_busy()) return tycapture::kSetupCloseBusy;
+        // Recheck capture state on the posted message, even if a recording starts after the reply.
+        if (wp == 1) {
+            DestroyWindow(hwnd);
+            return tycapture::kSetupCloseAccepted;
+        }
+        return PostMessageW(hwnd, setup_close_message, 1, 0) ? tycapture::kSetupCloseAccepted : tycapture::kSetupCloseBusy;
+    }
     switch (message) {
     case WM_CANCELMODE:
         cancel_focus_candidates(hwnd);
@@ -1792,19 +2344,21 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         aspect_menu = CreatePopupMenu();
         monitor_menu = CreatePopupMenu();
         flip_menu = CreatePopupMenu();
+        renderer_menu = CreatePopupMenu();
         capture_menu = CreatePopupMenu();
         audio_mixer_menu = CreatePopupMenu();
         audio_codec_menu = CreatePopupMenu();
         video_codec_menu = CreatePopupMenu();
         avi_master_menu = CreatePopupMenu();
         help_menu = CreatePopupMenu();
-        if (!main_menu || !file_menu || !view_menu || !aspect_menu || !monitor_menu || !flip_menu || !capture_menu || !audio_mixer_menu || !audio_codec_menu || !video_codec_menu || !avi_master_menu || !help_menu) {
+        if (!main_menu || !file_menu || !view_menu || !aspect_menu || !monitor_menu || !flip_menu || !renderer_menu || !capture_menu || !audio_mixer_menu || !audio_codec_menu || !video_codec_menu || !avi_master_menu || !help_menu) {
             if (main_menu) DestroyMenu(main_menu);
             if (file_menu) DestroyMenu(file_menu);
             if (view_menu) DestroyMenu(view_menu);
             if (aspect_menu) DestroyMenu(aspect_menu);
             if (monitor_menu) DestroyMenu(monitor_menu);
             if (flip_menu) DestroyMenu(flip_menu);
+            if (renderer_menu) DestroyMenu(renderer_menu);
             if (capture_menu) DestroyMenu(capture_menu);
             if (audio_mixer_menu) DestroyMenu(audio_mixer_menu);
             if (audio_codec_menu) DestroyMenu(audio_codec_menu);
@@ -1842,13 +2396,17 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             AppendMenuW(view_menu, MF_STRING, kFocusCandidates, L"查找焦点候选\tCtrl+Shift+R");
             AppendMenuW(view_menu, MF_STRING, kFocusSelect, L"框选焦点目标\tCtrl+R");
             AppendMenuW(view_menu, MF_STRING, kFocusClear, L"清除焦点目标");
+            AppendMenuW(view_menu, MF_STRING, kFocusTrackStart, L"自动目标跟踪");
             AppendMenuW(view_menu, MF_STRING, kViewZoom, L"Zoom preview\tCtrl+Z");
-            AppendMenuW(view_menu, MF_STRING, kWindowlessPreview, L"VMR9 windowless preview");
+            AppendMenuW(view_menu, MF_STRING, kPreview, L"Single-camera preview");
             AppendMenuW(view_menu, MF_STRING | MF_GRAYED, kSplitPreview2, L"Start 2-camera split preview");
             AppendMenuW(view_menu, MF_STRING | MF_GRAYED, kSplitPreview4, L"Start 4-camera split preview");
             AppendMenuW(view_menu, MF_STRING | MF_GRAYED, kSplitSetup, L"Configure split cameras...");
-            AppendMenuW(view_menu, MF_STRING | MF_GRAYED, kCrosshair, L"Crosshair");
+            AppendMenuW(view_menu, MF_STRING, kCrosshair, L"Composition grid");
+            AppendMenuW(renderer_menu, MF_STRING, kWindowlessPreview, L"VMR9 windowless preview");
+            AppendMenuW(view_menu, MF_POPUP, reinterpret_cast<UINT_PTR>(renderer_menu), L"Renderer compatibility");
             AppendMenuW(view_menu, MF_STRING, kImageControls, L"Image controls...");
+            AppendMenuW(view_menu, MF_STRING, kPreviewTone, L"预览明暗...");
             AppendMenuW(view_menu, MF_STRING, kRememberControls, L"Remember camera controls");
             AppendMenuW(view_menu, MF_STRING, kViewTopmost, L"Always on top");
             AppendMenuW(view_menu, MF_STRING, kRestorePreviewSize, L"Restore preview size");
@@ -1891,7 +2449,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             AppendMenuW(audio_mixer_menu, MF_STRING | MF_GRAYED, 0, L"Audio inputs unavailable");
             AppendMenuW(main_menu, MF_POPUP, reinterpret_cast<UINT_PTR>(audio_mixer_menu), L"Audio source inputs");
             AppendMenuW(help_menu, MF_STRING, kHelpContents, L"User guide\tF1");
-            AppendMenuW(help_menu, MF_STRING, kHelpPdf, L"用户手册（PDF）");
+            AppendMenuW(help_menu, MF_STRING, kCheckForUpdate, L"检查更新...");
             AppendMenuW(help_menu, MF_STRING, kHelpAbout, L"About TYcapture-AI");
             AppendMenuW(main_menu, MF_POPUP, reinterpret_cast<UINT_PTR>(help_menu), L"Help");
             SetMenu(hwnd, main_menu);
@@ -1900,10 +2458,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         list = CreateWindowW(L"COMBOBOX", nullptr, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
                              8, 8, 300, 300, hwnd, reinterpret_cast<HMENU>(kDeviceList), nullptr, nullptr);
          CreateWindowW(L"BUTTON", tycapture::localize_ui_text(L"Refresh"), WS_CHILD | WS_VISIBLE, 316, 8, 76, 25, hwnd, reinterpret_cast<HMENU>(kRefresh), nullptr, nullptr);
-         // Preview starts automatically on device selection; keep a Stop button for manual halt.
-         CreateWindowW(L"BUTTON", tycapture::localize_ui_text(L"Stop"), WS_CHILD | WS_VISIBLE, 400, 8, 76, 25, hwnd, reinterpret_cast<HMENU>(kStop), nullptr, nullptr);
-         CreateWindowW(L"BUTTON", tycapture::localize_ui_text(L"Properties"), WS_CHILD | WS_VISIBLE, 484, 8, 96, 25, hwnd, reinterpret_cast<HMENU>(kProperties), nullptr, nullptr);
-         CreateWindowW(L"BUTTON", tycapture::localize_ui_text(L"Snapshot"), WS_CHILD | WS_VISIBLE, 588, 8, 88, 25, hwnd, reinterpret_cast<HMENU>(kSnapshot), nullptr, nullptr);
+         CreateWindowW(L"BUTTON", tycapture::localize_ui_text(L"Properties"), WS_CHILD | WS_VISIBLE, 400, 8, 96, 25, hwnd, reinterpret_cast<HMENU>(kProperties), nullptr, nullptr);
+         CreateWindowW(L"BUTTON", tycapture::localize_ui_text(L"Snapshot"), WS_CHILD | WS_VISIBLE, 504, 8, 88, 25, hwnd, reinterpret_cast<HMENU>(kSnapshot), nullptr, nullptr);
          CreateWindowW(L"BUTTON", tycapture::localize_ui_text(L"Record..."), WS_CHILD | WS_VISIBLE, 8, 40, 100, 25, hwnd, reinterpret_cast<HMENU>(kRecord), nullptr, nullptr);
          CreateWindowW(L"BUTTON", tycapture::localize_ui_text(L"End recording"), WS_CHILD | WS_VISIBLE, 116, 40, 112, 25, hwnd, reinterpret_cast<HMENU>(kEndRecord), nullptr, nullptr);
          CreateWindowW(L"STATIC", tycapture::localize_ui_text(L"Audio:"), WS_CHILD | WS_VISIBLE, 240, 44, 48, 20, hwnd, nullptr, nullptr, nullptr);
@@ -1936,6 +2492,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (FAILED(load_user_recording_target())) SetWindowTextW(status, L"Recording target could not be loaded");
         if (FAILED(load_user_view_settings(hwnd))) SetWindowTextW(status, L"View settings could not be loaded");
         if (FAILED(load_user_renderer_settings())) SetWindowTextW(status, L"Renderer settings could not be loaded");
+        load_preview_tone();
         if (FAILED(load_user_control_memory())) SetWindowTextW(status, L"Camera control memory could not be loaded");
         if (FAILED(agent_pipe.start(L"\\\\.\\pipe\\TYcapture-AI-v1-" + std::to_wstring(GetCurrentProcessId()))))
             SetWindowTextW(status, L"Agent interface unavailable");
@@ -1988,6 +2545,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
+        if (wp == kUpdateTimer) { poll_update(hwnd); return 0; }
         if (wp == kRecordIndicatorTimer) {
             record_indicator_on = !record_indicator_on;
             InvalidateRect(record_indicator, nullptr, FALSE);
@@ -2181,7 +2739,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             sync_focus_target(hwnd);
             sync_record_indicator(hwnd);
             sync_pause_display();
-            if (!candidate_selection.active() && preview.running() && (preview.software_mirror() || preview.software_presentation()) && !preview.preview_paused()) {
+            if (!candidate_selection.active() && !tracking_live() && preview.running() && (preview.software_mirror() || preview.software_presentation()) && !preview.preview_paused()) {
                 static ULONGLONG last_mirror_redraw = 0;
                 const ULONGLONG now = GetTickCount64();
                 if (now - last_mirror_redraw >= 33) { last_mirror_redraw = now; InvalidateRect(display, nullptr, FALSE); }
@@ -2194,12 +2752,14 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                     if (FAILED(frame_hr) && frame_hr != E_PENDING && frame_hr != HRESULT_FROM_WIN32(ERROR_NO_DATA) && frame_hr != HRESULT_FROM_WIN32(ERROR_TIMEOUT)) {
                         stop_split_preview(hwnd);
                         SetWindowTextW(status, L"Split preview stopped: frame unavailable");
-                    } else if (SUCCEEDED(frame_hr) && !candidate_selection.active()) InvalidateRect(display, nullptr, FALSE);
+                    } else if (SUCCEEDED(frame_hr) && !candidate_selection.active() && !tracking_live()) InvalidateRect(display, nullptr, FALSE);
                 } else {
                     stop_split_preview(hwnd);
                     SetWindowTextW(status, L"Split preview stopped: camera error");
                 }
             }
+            poll_focus_tracking(hwnd);
+            poll_automatic_tracking(hwnd);
             poll_focus_candidates(hwnd);
             tycapture::SnapshotResult snapshot_result{};
             if (snapshot_worker.poll(snapshot_result)) {
@@ -2244,7 +2804,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                 }
             }
             const bool was_running = preview.running();
-            agent_pipe.tick(preview, display, split_preview_active ? &split_capture : nullptr, &focus_target);
+            agent_pipe.tick(preview, display, split_preview_active ? &split_capture : nullptr, &focus_target, tracking_controller.get(),auto_tracking_controller.get());
             sync_focus_target(hwnd);
             if (timed_running && current_capture_session() != timed_session) {
                 stop_timed_snapshots(hwnd);
@@ -2296,7 +2856,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (candidate_selection.active()) {
             const RECT rect=focus_display_rect();
             const auto& frame=candidate_selection.input().frame;
-            tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,frame.get(),false);
+            if (tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,frame.get(),false)) paint.apply_tone(rect);
+            draw_preview_grid(item->hDC, rect, frame.get());
             SetBkMode(item->hDC,TRANSPARENT); SetTextColor(item->hDC,RGB(60,220,190));
             const auto& candidates=candidate_selection.result().candidates;
             for (size_t i=0;i<candidates.size();++i) {
@@ -2314,7 +2875,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (focus_selection.armed()) {
             const RECT rect=focus_display_rect();
             const auto* frame=focus_selection.frame();
-            tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,frame,false);
+            if (tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,frame,false)) paint.apply_tone(rect);
+            draw_preview_grid(item->hDC, rect, frame);
             RECT roi{};
             if (focus_selection.bounds(rect,roi)) tycapture::draw_focus_rect(item->hDC,rect,frame->width,frame->height,roi);
             SetBkMode(item->hDC,TRANSPARENT); SetTextColor(item->hDC,RGB(60,220,190));
@@ -2322,9 +2884,88 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             TextOutW(item->hDC,rect.left+8,rect.top+8,hint,static_cast<int>(std::size(hint)-1));
             return TRUE;
         }
-        if (split_preview_active) {
-            tycapture::draw_paused_frame(item->hDC, item->rcItem, item->rcItem, split_frame.sequence ? &split_frame : nullptr, false);
+        focus_target.expire(GetTickCount64());
+        if (automatic_tracking_enabled()) {
+            sync_focus_target(hwnd);
+            const auto now=GetTickCount64();
+            const auto packet=auto_tracking_controller->presentation_frame(now);
+            std::vector<tycapture::AutoTrackSnapshot> tracks;
+            bool visible=false,waiting=false;
+            if (packet) {
+                try { tracks=packet->tracks; }
+                catch(const std::bad_alloc&) {paint.discard();if(display)InvalidateRect(display,nullptr,FALSE);return TRUE;}
+                for (auto& t:tracks) {
+                    const auto tick=t.source.received_tick;
+                    if(tick>now||now-tick>600)t.state=tycapture::AutoTrackState::Searching;
+                    if(t.state==tycapture::AutoTrackState::Visible){visible=true;waiting=waiting||now-tick>300;}
+                }
+            }
+            const RECT rect=split_preview_active ? item->rcItem : preview.display_rect(width,height);
+            tycapture::VideoFrame raw;
+            const auto* frame=visible && packet ? packet->frame.get() :
+                !split_preview_active && preview.preview_paused() ? preview.paused_frame() :
+                SUCCEEDED(acquire_tracking_frame(raw)) ? &raw : nullptr;
+            if(!draw_tracking_frame(item->hDC,item->rcItem,rect,frame,packet ? packet->work_generation : 0)) {
+                // A failed base draw cannot publish its annotations independently.
+                paint.discard();
+                if(display)InvalidateRect(display,nullptr,FALSE);
+                return TRUE;
+            }
+            paint.apply_tone(rect);
+            if (visible && packet && frame) {
+                SetBkMode(item->hDC,TRANSPARENT);SetTextColor(item->hDC,RGB(60,220,190));
+                try {
+                    for (const auto& t:tracks) if(t.state==tycapture::AutoTrackState::Visible) {
+                        // Render every label only on its immutable analyzed canvas.
+                        const auto found=std::find_if(packet->tracks.begin(),packet->tracks.end(),[&](const auto& p){return p.track_id==t.track_id && p.position_revision==t.position_revision && p.visibility_revision==t.visibility_revision;});
+                        if(found==packet->tracks.end())continue;
+                        tycapture::draw_focus_rect(item->hDC,rect,frame->width,frame->height,t.roi);
+                        const auto label=std::wstring(tycapture::ObjectDetector::class_name_wide(t.class_id))+std::to_wstring(t.class_ordinal);
+                        const int x=rect.left+static_cast<int>(static_cast<std::int64_t>(t.roi.left)*(rect.right-rect.left)/frame->width);
+                        const int y=rect.top+static_cast<int>(static_cast<std::int64_t>(t.roi.top)*(rect.bottom-rect.top)/frame->height);
+                        TextOutW(item->hDC,x+4,y+4,label.c_str(),static_cast<int>(label.size()));
+                    }
+                } catch (const std::bad_alloc&) {
+                    // Label allocation failure aborts the entire buffered batch.
+                    paint.discard();
+                    if(display)InvalidateRect(display,nullptr,FALSE);
+                    return TRUE;
+                }
+                // History is display-only and stays on its original analyzed canvas.
+                if(waiting){const wchar_t hint[]=L"上一分析帧 / 等待新结果";TextOutW(item->hDC,rect.left+8,rect.top+8,hint,static_cast<int>(std::size(hint)-1));}
+                const auto end=GetTickCount64();
+                for(const auto& t:tracks) if(t.state==tycapture::AutoTrackState::Visible && (t.source.received_tick>end || end-t.source.received_tick>600)) {paint.discard();InvalidateRect(display,nullptr,FALSE);break;}
+            } else {
+                SetBkMode(item->hDC,TRANSPARENT);SetTextColor(item->hDC,RGB(60,220,190));
+                const wchar_t hint[]=L"自动目标跟踪：正在搜索";
+                TextOutW(item->hDC,rect.left+8,rect.top+8,hint,static_cast<int>(std::size(hint)-1));
+            }
+            const auto& fixed=focus_target.snapshot();
+            if(frame && fixed.active && fixed.tracking_state==tycapture::TrackingState::FixedRoi && fixed.frame_width==frame->width && fixed.frame_height==frame->height)
+                tycapture::draw_focus_rect(item->hDC,rect,frame->width,frame->height,fixed.roi);
+            draw_preview_grid(item->hDC, rect, frame);
+            return TRUE;
+        }
+        if (tracking_live()) {
+            const auto* frame=tracking_render ? tracking_render->frame.get() :
+                tracking_initial_frame.sequence ? &tracking_initial_frame : nullptr;
+            const RECT rect=split_preview_active ? item->rcItem : preview.display_rect(width,height);
+            if (draw_tracking_frame(item->hDC,item->rcItem,rect,frame)) paint.apply_tone(rect);
             const auto& target=focus_target.snapshot();
+            if (tracking_render && target.active && target.tracking_state==tycapture::TrackingState::Tracking &&
+                tracking_render->source.sequence==target.source_sequence)
+                tycapture::draw_focus_rect(item->hDC,rect,frame->width,frame->height,tracking_render->observation.roi);
+            draw_preview_grid(item->hDC, rect, frame);
+            // Drawing itself can cross the hard source-age bound; never present it late.
+            focus_target.expire(GetTickCount64());
+            if (!tracking_live()) { paint.discard(); InvalidateRect(display,nullptr,FALSE); }
+            return TRUE;
+        }
+        if (split_preview_active) {
+            if (tycapture::draw_paused_frame(item->hDC, item->rcItem, item->rcItem, split_frame.sequence ? &split_frame : nullptr, false))
+                paint.apply_tone(item->rcItem);
+            const auto& target=focus_target.snapshot();
+            draw_preview_grid(item->hDC, item->rcItem, split_frame.sequence ? &split_frame : nullptr);
             if (target.active) tycapture::draw_focus_rect(item->hDC,item->rcItem,target.frame_width,target.frame_height,target.roi);
             return TRUE;
         }
@@ -2334,17 +2975,18 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (target.active && !preview.preview_paused()) {
             if (SUCCEEDED(preview.get_frame(live_frame))) {
                 if (live_frame.width!=target.frame_width || live_frame.height!=target.frame_height) focus_target.invalidate("frame_size_changed");
-                tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,&live_frame,false);
-                if (preview.crosshair_enabled()) tycapture::draw_crosshair(item->hDC,rect);
+                if (tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,&live_frame,false)) paint.apply_tone(rect);
+                draw_preview_grid(item->hDC, rect, &live_frame);
                 if (target.active) tycapture::draw_focus_rect(item->hDC,rect,target.frame_width,target.frame_height,target.roi);
             } else tycapture::draw_paused_frame(item->hDC,item->rcItem,rect,nullptr,false);
             return TRUE;
         }
         const tycapture::VideoFrame* frame = preview.paused_frame();
-        if (!frame && preview.software_mirror() && SUCCEEDED(preview.get_frame(live_frame, 2000, 0, false))) frame = &live_frame;
-        tycapture::draw_paused_frame(item->hDC, item->rcItem, rect, frame, preview.preview_zoom_percent(), preview.zoom_focus_x(), preview.zoom_focus_y());
+        if (!frame && (preview.software_mirror() || preview.software_presentation()) && SUCCEEDED(preview.get_frame(live_frame, 2000, 0, false))) frame = &live_frame;
+        if (tycapture::draw_paused_frame(item->hDC, item->rcItem, rect, frame, preview.preview_zoom_percent(), preview.zoom_focus_x(), preview.zoom_focus_y()))
+            paint.apply_tone(rect);
         if (frame && preview.windowless_preview_active() && preview.picture_overlay()) tycapture::draw_paused_picture(item->hDC, rect, frame->width, frame->height, *preview.picture_overlay(), preview.picture_opacity());
-        if (frame && preview.crosshair_enabled()) tycapture::draw_crosshair(item->hDC, rect);
+        draw_preview_grid(item->hDC, rect, frame);
         if (target.active) tycapture::draw_focus_rect(item->hDC,rect,target.frame_width,target.frame_height,target.roi);
         return TRUE;
     }
@@ -2366,7 +3008,8 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         AppendMenuW(popup, MF_STRING, kSnapshot, L"Snapshot");
         AppendMenuW(popup, MF_STRING, kFocusCandidates, L"查找焦点候选\tCtrl+Shift+R");
         AppendMenuW(popup, MF_STRING, kFocusSelect, L"框选焦点目标\tCtrl+R");
-        AppendMenuW(popup, MF_STRING | (focus_target.snapshot().active ? MF_ENABLED : MF_GRAYED), kFocusClear, L"清除焦点目标");
+        AppendMenuW(popup, MF_STRING | (focus_target.snapshot().active || tracking_live() || tracking_requested ? MF_ENABLED : MF_GRAYED), kFocusClear, L"清除焦点目标");
+        AppendMenuW(popup,MF_STRING | (automatic_tracking_enabled() ? MF_CHECKED : MF_UNCHECKED),kFocusTrackStart,L"自动目标跟踪");
         if (!minimal_mode) AppendMenuW(popup, MF_STRING, kViewMinimal, L"Minimal mode (video only)");
         TrackPopupMenu(popup, TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd, nullptr);
         DestroyMenu(popup);
@@ -2391,15 +3034,23 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     case WM_INITMENUPOPUP:
         if (reinterpret_cast<HMENU>(wp) == view_menu) {
-            EnableMenuItem(view_menu,kFocusCandidates,MF_BYCOMMAND | ((split_preview_active || (preview.running() && !preview.preview_paused())) ? MF_ENABLED : MF_GRAYED));
+            EnableMenuItem(view_menu,kFocusCandidates,MF_BYCOMMAND | ((split_preview_active || (preview.running() && !preview.preview_paused())) &&
+                (!tracking_controller || !tracking_controller->blocks_candidate_analysis()) ? MF_ENABLED : MF_GRAYED));
             EnableMenuItem(view_menu,kFocusSelect,MF_BYCOMMAND | ((split_preview_active || (preview.running() && !preview.preview_paused())) ? MF_ENABLED : MF_GRAYED));
-            EnableMenuItem(view_menu,kFocusClear,MF_BYCOMMAND | (focus_target.snapshot().active ? MF_ENABLED : MF_GRAYED));
-            const bool split_allowed = !preview.running() && !preview.recording() && !record_starting && !record_stopping && !monitor_transition;
-            EnableMenuItem(view_menu, kSplitPreview2, MF_BYCOMMAND | (split_allowed && devices.size() >= 2 ? MF_ENABLED : MF_GRAYED));
-            EnableMenuItem(view_menu, kSplitPreview4, MF_BYCOMMAND | (split_allowed && devices.size() >= 4 ? MF_ENABLED : MF_GRAYED));
-            EnableMenuItem(view_menu, kSplitSetup, MF_BYCOMMAND | (split_allowed && devices.size() >= 2 ? MF_ENABLED : MF_GRAYED));
-            EnableMenuItem(view_menu, kCrosshair, MF_BYCOMMAND | (preview.windowless_preview_active() ? MF_ENABLED : MF_GRAYED));
+            EnableMenuItem(view_menu,kFocusClear,MF_BYCOMMAND | (focus_target.snapshot().active || tracking_live() || tracking_requested ? MF_ENABLED : MF_GRAYED));
+            CheckMenuItem(view_menu,kFocusTrackStart,MF_BYCOMMAND | (automatic_tracking_enabled() ? MF_CHECKED : MF_UNCHECKED));
+            const bool switch_allowed = !preview_reconfiguration_busy();
+            EnableMenuItem(view_menu, kPreview, MF_BYCOMMAND | (switch_allowed && !devices.empty() ? MF_ENABLED : MF_GRAYED));
+            EnableMenuItem(view_menu, kSplitPreview2, MF_BYCOMMAND | (switch_allowed && devices.size() >= 2 ? MF_ENABLED : MF_GRAYED));
+            EnableMenuItem(view_menu, kSplitPreview4, MF_BYCOMMAND | (switch_allowed && devices.size() >= 4 ? MF_ENABLED : MF_GRAYED));
+            EnableMenuItem(view_menu, kSplitSetup, MF_BYCOMMAND | (switch_allowed && devices.size() >= 2 ? MF_ENABLED : MF_GRAYED));
+            CheckMenuItem(view_menu, kPreview, MF_BYCOMMAND | (preview.running() && !split_preview_active ? MF_CHECKED : MF_UNCHECKED));
+            CheckMenuItem(view_menu, kSplitPreview2, MF_BYCOMMAND | (split_preview_active && split_capture.slots() == 2 ? MF_CHECKED : MF_UNCHECKED));
+            CheckMenuItem(view_menu, kSplitPreview4, MF_BYCOMMAND | (split_preview_active && split_capture.slots() == 4 ? MF_CHECKED : MF_UNCHECKED));
+            EnableMenuItem(view_menu, kCrosshair, MF_BYCOMMAND | MF_ENABLED);
             CheckMenuItem(view_menu, kCrosshair, MF_BYCOMMAND | (preview.crosshair_enabled() ? MF_CHECKED : MF_UNCHECKED));
+            EnableMenuItem(renderer_menu, kWindowlessPreview, MF_BYCOMMAND | (switch_allowed && !split_preview_active ? MF_ENABLED : MF_GRAYED));
+            CheckMenuItem(renderer_menu, kWindowlessPreview, MF_BYCOMMAND | (preview.windowless_preview_requested() ? MF_CHECKED : MF_UNCHECKED));
         } else if (reinterpret_cast<HMENU>(wp) == flip_menu) {
             EnableMenuItem(flip_menu, kSoftwareMirror, MF_BYCOMMAND | (preview.running() && !split_preview_active ? MF_ENABLED : MF_GRAYED));
             CheckMenuItem(flip_menu, kSoftwareMirror, MF_BYCOMMAND | (preview.software_mirror() ? MF_CHECKED : MF_UNCHECKED));
@@ -2465,6 +3116,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case kPreview: case kStop: case kRefresh: case kProperties: case kDeviceList:
+        case kViewPause: case kViewZoom: case kSoftwareMirror: case kDeviceMirror: case kDeviceFlip:
+        case kSplitPreview2: case kSplitPreview4: case kSplitSetup: case kWindowlessPreview: case kImageControls:
+        case kSplitMirrorBase: case kSplitMirrorBase+1: case kSplitMirrorBase+2: case kSplitMirrorBase+3:
+            cancel_focus_tracking("view_changed"); break;
+        }
         // Geometry/view commands cancel proposals; ordinary capture keeps running.
         if (candidate_selection.active() && LOWORD(wp)!=kFocusCandidates && LOWORD(wp)!=kSnapshot &&
             LOWORD(wp)!=kRecord && LOWORD(wp)!=kEndRecord && LOWORD(wp)!=kTimedStart && LOWORD(wp)!=kTimedStop &&
@@ -2679,7 +3337,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         case kFocusCandidates: {
             const HRESULT hr=begin_focus_candidates(hwnd);
             if (FAILED(hr)) {
-                wchar_t error[128]; swprintf_s(error,L"无法查找候选区域（0x%08lX），请恢复实时预览后重试",static_cast<unsigned long>(hr));
+                wchar_t error[128]; swprintf_s(error,L"无法查找候选区域（0x%08lX），请先停止跟踪并恢复实时预览后重试",static_cast<unsigned long>(hr));
                 SetWindowTextW(status,error);
             }
             break;
@@ -2694,11 +3352,25 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             break;
         }
         case kFocusClear:
-            cancel_focus_selection(hwnd); focus_target.clear(); sync_focus_target(hwnd);
+            cancel_focus_tracking("cleared"); cancel_focus_selection(hwnd); focus_target.clear(); sync_focus_target(hwnd);
             SetWindowTextW(status,L"已清除焦点目标"); InvalidateRect(display,nullptr,FALSE); break;
+        case kFocusTrackStart: {
+            const HRESULT hr=toggle_automatic_tracking(hwnd);
+            if (FAILED(hr)) {
+                wchar_t text[128]; swprintf_s(text,L"无法开启自动目标跟踪（0x%08lX）",static_cast<unsigned long>(hr));
+                SetWindowTextW(status,text);
+            }
+            break;
+        }
+        case kFocusTrackStop: {
+            const HRESULT hr=tracking_controller ? tracking_controller->stop_and_fix(GetTickCount64()) : VFW_E_WRONG_STATE;
+            if (SUCCEEDED(hr)) { tracking_requested=false; tracking_render.reset(); tracking_initial_frame={}; }
+            SetWindowTextW(status,SUCCEEDED(hr) ? L"已停止跟踪并固定当前框" : L"当前没有新鲜有效跟踪框，请重新框选");
+            sync_focus_target(hwnd); InvalidateRect(display,nullptr,FALSE); break;
+        }
         case kViewFullscreen: case kExitFullscreen: cancel_focus_selection(hwnd); toggle_fullscreen(hwnd); break;
-        case kHelpContents: case kHelpPdf: {
-            const HRESULT hr = open_help(hwnd, LOWORD(wp) == kHelpPdf);
+        case kHelpContents: {
+            const HRESULT hr = open_help(hwnd);
             if (FAILED(hr)) {
                 wchar_t error[96]; swprintf_s(error, L"无法打开用户指南（0x%08lX）", static_cast<unsigned long>(hr));
                 SetWindowTextW(status, error);
@@ -2708,12 +3380,20 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         case kHelpAbout:
             DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_ABOUT), hwnd, about_dialog, 0);
             break;
+        case kCheckForUpdate:
+            start_update_check(hwnd);
+            break;
         case kWindowlessPreview: {
             const bool enabled = !preview.windowless_preview_requested();
-            const HRESULT hr = preview.set_windowless_preview(enabled);
-            if (FAILED(hr)) SetWindowTextW(status, L"Stop preview before changing the renderer");
+            const HRESULT hr = switch_renderer(enabled, enabled && preview.crosshair_enabled());
+            if (FAILED(hr)) {
+                wchar_t error[96]; swprintf_s(error, L"渲染器切换失败（0x%08lX）", static_cast<unsigned long>(hr));
+                SetWindowTextW(status, error);
+            }
             else {
-                CheckMenuItem(view_menu, kWindowlessPreview, MF_BYCOMMAND | (enabled ? MF_CHECKED : MF_UNCHECKED));
+                sync_focus_target(hwnd);
+                CheckMenuItem(renderer_menu, kWindowlessPreview, MF_BYCOMMAND | (enabled ? MF_CHECKED : MF_UNCHECKED));
+                CheckMenuItem(view_menu, kCrosshair, MF_BYCOMMAND | (preview.crosshair_enabled() ? MF_CHECKED : MF_UNCHECKED));
                 const HRESULT saved = save_user_renderer_settings();
                 SetWindowTextW(status, FAILED(saved) ? L"Renderer setting could not be saved" : enabled ? L"VMR9 windowless selected" : L"Default renderer selected");
             }
@@ -2721,12 +3401,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         case kSplitPreview2:
         case kSplitPreview4: {
-            const UINT command = LOWORD(wp);
-            if (split_preview_active) {
-                stop_split_preview(hwnd);
-                break;
-            }
-            const HRESULT hr = start_split_preview(hwnd, command == kSplitPreview4 ? 4u : 2u);
+            const HRESULT hr = start_split_preview(hwnd, LOWORD(wp) == kSplitPreview4 ? 4u : 2u);
             if (FAILED(hr)) {
                 wchar_t error[96];
                 swprintf_s(error, L"分屏预览不可用（0x%08lX）", static_cast<unsigned long>(hr));
@@ -2735,7 +3410,6 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             break;
         }
         case kSplitSetup: {
-            if (split_preview_active) { SetWindowTextW(status, L"Stop split preview before configuring cameras"); break; }
             const HRESULT hr = configure_split_preview(hwnd);
             if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
                 wchar_t error[96]; swprintf_s(error, L"分屏配置不可用（0x%08lX）", static_cast<unsigned long>(hr)); SetWindowTextW(status, error);
@@ -2743,13 +3417,16 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             break;
         }
         case kCrosshair: {
-            const HRESULT hr = preview.set_crosshair(!preview.crosshair_enabled());
+            const bool enabled = !preview.crosshair_enabled();
+            const HRESULT hr = preview.set_crosshair(enabled);
             if (FAILED(hr)) {
-                wchar_t error[96]; swprintf_s(error, L"十字线不可用（0x%08lX）", static_cast<unsigned long>(hr));
+                wchar_t error[96]; swprintf_s(error, L"构图网格不可用（0x%08lX）", static_cast<unsigned long>(hr));
                 SetWindowTextW(status, error);
             } else {
+                sync_focus_target(hwnd);
                 CheckMenuItem(view_menu, kCrosshair, MF_BYCOMMAND | (preview.crosshair_enabled() ? MF_CHECKED : MF_UNCHECKED));
-                SetWindowTextW(status, FAILED(save_user_renderer_settings()) ? L"Crosshair setting could not be saved" : preview.crosshair_enabled() ? L"Crosshair on" : L"Crosshair off");
+                CheckMenuItem(renderer_menu, kWindowlessPreview, MF_BYCOMMAND | (preview.windowless_preview_requested() ? MF_CHECKED : MF_UNCHECKED));
+                SetWindowTextW(status, FAILED(save_user_renderer_settings()) ? L"Grid setting could not be saved" : preview.crosshair_enabled() ? L"Grid on" : L"Grid off");
             }
             break;
         }
@@ -2772,6 +3449,12 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             } else show_zoom_status(false, preview.preview_zoom_percent());
             break;
         }
+        case kPreviewTone:
+            if (FAILED(tycapture::show_preview_tone(hwnd, preview_tone, change_preview_tone)) || save_preview_tone() != ERROR_SUCCESS)
+                SetWindowTextW(status, L"无法打开或保存预览明暗设置");
+            else if (preview.running() && !split_preview_active && preview_tone.active() && !preview.software_presentation())
+                SetWindowTextW(status, L"当前预览渲染器不支持软件明暗调整");
+            break;
         case kImageControls: {
             const HRESULT hr = tycapture::show_image_controls(hwnd, preview);
             if (FAILED(hr)) {
@@ -3145,11 +3828,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         case kPreview: {
             if (record_starting || record_stopping || monitor_transition) { SetWindowTextW(status, L"Capture state change in progress"); break; }
-            if (split_preview_active) { SetWindowTextW(status, L"Stop split preview before starting single preview"); break; }
-            if (preview.recording()) { SetWindowTextW(status, L"End recording before restarting preview"); break; }
+            if (preview_reconfiguration_busy()) { SetWindowTextW(status, L"End capture before changing preview mode"); break; }
             const LRESULT selected = SendMessageW(list, CB_GETCURSEL, 0, 0);
             if (selected == CB_ERR || static_cast<size_t>(selected) >= devices.size()) break;
-            const HRESULT hr = preview.start(devices[static_cast<size_t>(selected)].id, display);
+            const HRESULT hr = switch_to_single_preview(hwnd);
             if (FAILED(hr)) {
                 active_device = CB_ERR;
                 wchar_t error[96];
@@ -3167,7 +3849,24 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         }
         return 0;
+    case tycapture::kTrackingFrameReadyMessage:
+        sync_focus_target(hwnd);
+        poll_focus_tracking(hwnd);
+        return 0;
+    case tycapture::kAutoTrackingReadyMessage:
+        sync_focus_target(hwnd);poll_automatic_tracking(hwnd);
+        return 0;
+    case tycapture::kAgentFrameReadyMessage:
+        sync_focus_target(hwnd);
+        agent_pipe.tick(preview,display,split_preview_active ? &split_capture : nullptr,&focus_target,tracking_controller.get(),auto_tracking_controller.get());
+        return 0;
     case WM_DESTROY:
+        KillTimer(hwnd, kUpdateTimer);
+        update_task.reset();
+        ready_update.reset();
+        if(auto_tracking_controller)auto_tracking_controller->request_close();
+        cancel_focus_tracking("tracking_closed");
+        if (tracking_controller) tracking_controller->request_close();
         cancel_focus_candidates(hwnd);
         candidate_worker.reset();
         finish_minimal_pointer(hwnd);
@@ -3177,6 +3876,15 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (main_menu && GetMenu(hwnd) != main_menu) { DestroyMenu(main_menu); main_menu = nullptr; }
         PostQuitMessage(application_exit_code);
         return 0;
+    case WM_QUERYENDSESSION:
+        if (lp & ENDSESSION_CLOSEAPP) return IsWindowEnabled(hwnd) && !preview_reconfiguration_busy();
+        break;
+    case WM_ENDSESSION:
+        if (wp && (lp & ENDSESSION_CLOSEAPP)) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
     case WM_CLOSE:
         if (record_starting || record_stopping || monitor_transition) { SetWindowTextW(status, L"Recording state change in progress"); return 0; }
         break;

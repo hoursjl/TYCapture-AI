@@ -13,3 +13,5 @@
 *.docx binary
 *.exe binary
 *.zip binary
+# Embedded AI assets are verified by exact byte hashes, including license text.
+assets/ai/* -text

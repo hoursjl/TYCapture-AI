@@ -6,23 +6,25 @@
 <title>TYcapture-AI 使用说明</title>
 <style>
 body{font:16px/1.65 "Microsoft YaHei UI",sans-serif;color:#202724;background:#f6f8f7;margin:0}
-main{max-width:900px;margin:auto;padding:24px 24px 64px}h1{font-size:28px}h2{font-size:20px;margin-top:32px;border-bottom:1px solid #bdcbc5;padding-bottom:6px}code{font-family:Consolas,monospace;background:#e8efeb;padding:2px 4px;overflow-wrap:anywhere}li{margin:6px 0}a{color:#075e5b}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;text-align:left;border-bottom:1px solid #d2dcd7}th{background:#e8efeb}@media(max-width:520px){main{padding:16px}table{font-size:14px}}
+main{max-width:900px;margin:auto;padding:24px 24px 64px}h1{font-size:28px}h2{font-size:20px;margin-top:32px;border-bottom:1px solid #bdcbc5;padding-bottom:6px}h3{font-size:17px;margin-top:24px}code{font-family:Consolas,monospace;background:#e8efeb;padding:2px 4px;overflow-wrap:anywhere}li{margin:6px 0}a{color:#075e5b}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;text-align:left;border-bottom:1px solid #d2dcd7}th{background:#e8efeb}@media(max-width:520px){main{padding:16px}table{font-size:14px}}
+pre{font:14px/1.6 Consolas,"Microsoft YaHei UI",monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#e8efeb;border:1px solid #bdcbc5;padding:16px}
 </style>
 </head>
 <body><main>
 <h1>TYcapture-AI 使用说明</h1>
-<p>当前为开发版本，默认中文界面，支持内置及 USB 摄像头。设备功能取决于 Windows 驱动和设备提供的 DirectShow 接口。</p>
+<p>当前为 0.6.1，支持内置及 USB 摄像头。设备功能取决于 Windows 驱动和设备提供的 DirectShow 接口。</p>
 <h2>启动与内置文档</h2>
-<p>只需复制 <code>TYcapture-AI-0.4.0.exe</code> 即可运行，无需附带帮助文档。使用说明、更新历史和带截图的 PDF 用户手册均内置于 EXE，首次打开时释放到当前用户本地应用数据的版本目录。<strong>帮助 &gt; 使用说明</strong> 或 <strong>F1</strong> 打开本 HTML；<strong>帮助 &gt; 用户手册（PDF）</strong> 打开内置 PDF。Word 手册作为独立可编辑文档随完整包提供，不内置于 EXE。主体候选在本机 CPU 离线分析，无需网络、在线下载或安装 Python；首次使用会将所需运行库释放到当前用户本地应用数据目录，后续校验并复用。<a href="THIRD-PARTY-NOTICES.txt">AI 第三方许可与说明</a>随内置帮助释放。</p>
+<p>运行安装包后，可通过开始菜单打开 TYcapture-AI。便携版可直接运行 <code>TYcapture-AI-0.6.1.exe</code>。在<strong>帮助 &gt; 使用说明</strong>或按 <strong>F1</strong> 可打开内置帮助。图文 Word 手册随安装包和便携 ZIP 提供。主体候选在本机 CPU 离线分析。<a href="THIRD-PARTY-NOTICES.txt">AI 第三方许可与说明</a>随内置帮助释放。</p>
 <h2>预览与设备</h2>
 <ol>
 <li>连接 USB 摄像头或使用内置摄像头时，程序启动后自动出画；在设备列表切换摄像头或点击 <strong>刷新</strong> 后同样自动预览，界面不再提供独立的预览按钮，需要停止时点击 <strong>停止</strong>。未枚举到摄像头时状态栏提示检查连接并刷新。</li>
 <li>点击 <strong>属性</strong> 打开摄像头驱动属性页，设置驱动支持的分辨率、帧率和输入；可用页面取决于设备。音频设备选择 <strong>无</strong> 时不录音。</li>
 <li><strong>视图 &gt; 图像控制</strong> 可读取和调整驱动支持的亮度、对比度等参数；可用范围、自动模式及生效时间由设备决定。</li>
+<li><strong>视图 &gt; 预览明暗</strong> 可将软件 Gamma 从 1.00 降至 0.20，白场亮度从 100% 降至 20%。LED 白场太亮时先降低白场亮度，要压暗中间调再降低 Gamma。单路和分屏均可使用，录像、截图及 Agent 使用采集画面。若相机已过曝，请下调曝光或增益。</li>
 <li><strong>视图 &gt; 记住摄像头参数</strong> 默认关闭；开启后停止预览时保存当前设备可校验的控制值，下次启动同一设备时恢复。驱动拒绝或范围不合法时可能跳过部分属性；自动模式下实际值由设备决定。</li>
 <li>预览可以暂停或缩放。暂停只冻结显示，采集、录像和 Agent 取帧继续。</li>
 <li>在单路预览画面内滚动鼠标滑轮可缩放画面，缩放以鼠标指针位置为焦点：无活动目标时，移动鼠标即实时改变焦点，滚轮以当前指针位置为中心裁剪放大或缩小（100%–400%，每格 25%），状态栏显示百分比。该缩放为软件裁剪，预览、普通截图、Agent 取帧和 H.265 录像应用同一焦点和比例；摄像头驱动的 Zoom 接口仍保留给 Agent 控制命令，滚轮不再调用驱动，因为硬件变焦只能以镜头光心为中心、无法跟随鼠标位置。AVI/WMV 录像仍使用原始采集画面。<strong>视图 &gt; 设备方向</strong>提供驱动支持的镜像或垂直翻转，另提供软件水平镜像。软件镜像适用于单路预览、普通截图、Agent 取帧和 H.265 录像；AVI/WMV 不应用该软件镜像。默认画面方向取决于设备和驱动。</li>
-<li>先停止单路预览，再使用“视图”菜单的分屏配置选择 2 路或 4 路摄像头，支持内置摄像头和 USB 摄像头混用。分屏预览、Agent 和 H.265 录像使用同一合成画面；录像可选择一个音频输入。鼠标位于某个画面时滚动滑轮，仅以指针位置为焦点缩放该路（软件裁剪，每路独立焦点），无活动目标时各路随鼠标实时改变焦点，目标有效期间冻结鼠标移动引起的焦点变化；状态栏显示路数与百分比。在“视图 &gt; 设备方向”中可分别切换各路水平镜像，停止分屏后恢复关闭。</li>
+<li>在“视图”菜单直接选择双摄像头、四摄像头分屏，或用“配置分屏摄像头...”为各槽选择不同设备；程序自动切换预览，无需先点停止。选择“单摄像头预览”即可返回单路。摄像头数量不足或正在录像、截图时，相关切换暂不可用。分屏支持内置摄像头和 USB 摄像头混用；分屏预览、Agent 和 H.265 录像使用同一合成画面；录像可选择一个音频输入。鼠标位于某个画面时滚动滑轮，仅以指针位置为焦点缩放该路（软件裁剪，每路独立焦点），无活动目标时各路随鼠标实时改变焦点，目标有效期间冻结鼠标移动引起的焦点变化；状态栏显示路数与百分比。在“视图 &gt; 设备方向”中可分别切换各路水平镜像，离开分屏后恢复关闭。</li>
 </ol>
 <h2>框选固定焦点区域</h2>
 <ol>
@@ -32,15 +34,22 @@ main{max-width:900px;margin:auto;padding:24px 24px 64px}h1{font-size:28px}h2{fon
 <li>框选过程中按 <strong>Esc</strong> 仅取消本次框选，优先于停止录像或退出全屏/最小模式。窗口失活、捕获丢失或停止/切换模式也会取消未完成框选。最小模式框选时左键用于选框。</li>
 <li>右键或视图菜单选择 <strong>清除焦点目标</strong> 可清除区域。目标有效期间，冻结鼠标移动引起的缩放焦点变化；清除后恢复。滚轮缩放、镜像、设备/格式/布局及几何控制变化会使目标失效，请重新框选。打开驱动设备或格式属性页也会保守使目标失效，需要重新框选。移动窗口或改窗口大小不改变区域。</li>
 </ol>
-<p>0.2.0 提供手动固定 ROI 与 Agent 裁剪帧；0.3.0 新增显著性候选辅助选择；0.4.0 改为通用主体轮廓候选。物体/人员识别、跨帧跟踪和监控事件仍未实现；物体移出框后仍返回原固定区域。</p>
-<h2>查找焦点候选（0.4.0）</h2>
+<p>0.2.0 提供手动固定 ROI 与 Agent 裁剪帧；0.3.0 新增显著性候选辅助选择；0.4.0 改为通用主体轮廓候选。固定区域移出物体后仍返回原区域；0.6.0另有独立的自动多目标开关；固定ROI本身仍不跟随。</p>
+<h2>查找焦点候选</h2>
 <ol>
 <li>恢复实时预览，按 <strong>Ctrl+Shift+R</strong>，或选择 <strong>视图 / 画面右键菜单 &gt; 查找焦点候选</strong>。程序冻结当前有效帧，在本机 CPU 分析通用主体轮廓，优先推荐较大且连贯的区域，最多显示三个编号候选；采集、录像和 Agent 取帧继续。单路通常需要数秒，分屏按来源依次分析，状态提示当前来源进度；电脑负载和场景会影响耗时。等待时可按 Esc 取消。</li>
 <li>点击候选框、按 <strong>1 / 2 / 3</strong> 选择对应候选，或按 <strong>Enter</strong> 确认第一个。分析未完成时确认键不生效；候选选择时 Enter 优先确认候选。Ctrl+L 仍可截图。没有可靠候选、超时或分析失败时提示并恢复实时画面；可重新分析或使用 Ctrl+R 手动框选，不会自动用整帧代替目标。</li>
 <li>确认后恢复实时显示，候选转换为包围所选区域的单个固定矩形 ROI，Agent 使用既有 TARGET / FRAME TARGET 命令。分屏候选只来自单个真实图像槽位，保留其来源；确认框不会写入图像。</li>
 <li><strong>Esc</strong> 取消本次候选并保留旧有效目标。窗口失活、大小变化或冲突操作会取消候选；真实图像几何、设备、会话或布局变化会使旧目标失效。候选/目标有效期间冻结鼠标移动引起的缩放焦点变化。</li>
 </ol>
-<p>候选由 MobileSAM 生成通用主体形状，不按 LED、人物、动物或物品类别筛选，也不输出类别或身份标签。较大完整主体是推荐方向，仍可能选到背景、局部或不需要的区域，请检查后再确认；不保证任何场景的完整物体或准确率。确认后输出固定矩形裁剪，矩形内可能保留背景，目标不会随物体移动。人物、动物、日常物品的类别检测、跨帧跟踪及监控事件仍是独立的后续工作，本版没有对应界面。</p>
+<p>候选由 MobileSAM 生成通用主体形状，不按 LED、人物、动物或物品类别筛选，也不输出类别或身份标签。较大完整主体是推荐方向，仍可能选到背景、局部或不需要的区域，请检查后再确认；不保证任何场景的完整物体或准确率。确认后输出固定矩形裁剪，矩形内可能保留背景，目标不会随物体移动。候选步骤本身不输出类别；0.6.0自动多目标另由独立开关启用，准确性有限，未实现监控事件。</p>
+<h2>自动目标跟踪（0.6.0 有限试用）</h2>
+<p>在视图或画面右键菜单勾选“自动目标跟踪”，无需先框选ROI。程序持续检测多个目标并跟随；空场景、漏检、目标离开或超过300ms的来源间隙只撤销有效框并继续搜索，返回后自动重新发现。只有明确取消勾选或关闭窗口才结束模式；源、布局、镜像、缩放或会话变化会撤销旧结果并在新域重新发现。</p>
+<p>最多同时显示8个目标，跨来源保留最多64条紧凑身份记录；满时淘汰最早不可见记录，之后返回可能分配新ID。track_id是当前自动模式内的稳定标识，类别编号按类别累计而非每帧排序，不复用已用编号；人物1/人物2、手机1/手机2是支持的编号形式，不表示这些类别在任意画面都能检出。类别尚未确认或不在检测类别中时可显示目标N。相似目标、遮挡、离场或记忆淘汰后可能产生新身份，不保证物理重识别。</p>
+<p>每次显示同一分析原帧及其匹配框/标签。等待下一结果时，界面可短暂保留上一分析整帧，来源帧龄超过300ms时提示“上一分析帧 / 等待新结果”，最多显示到600ms；不会把旧框贴到新画面。新鲜负结果、关闭模式或来源变化立即清除历史显示。有效目标及Agent裁剪仍受300ms硬上限约束，历史显示不代表可裁剪，过期或搜索中不返回裁剪，也不退回整帧。普通FRAME、固定ROI TARGET及录像保持原语义，固定ROI可独立使用。</p>
+<p>0.6.0为有限试用版：原三张手机场景漏检仍保留，近距离裁剪图的条件阳性不能替代原场景成功；未知主体可能框住局部或一组物体。原生受控回放未达到≥15Hz及呈现/响应头p95≤100ms目标，部分4K界面p95也超过16ms。单源8个独立目标未通过。未知主体首次发现约8秒（既有LED照片回放7813ms，平移后返回4266ms）；这不是实时性能承诺，也不是物理相机验收。</p>
+<p>未知主体使用较慢的通用轮廓路径，无需选择LED专用模式。暂停、录像启动等阻塞后，保持勾选并在有新鲜帧时自动继续搜索。图文手册包含实际0.6界面及输入来源。物理相机多人/手机/返回、正式EXE首次缓存及原生推理仍需实际条件验证，不能用回放替代。</p>
+<p>Agent新增 <code>TRACKS GET</code>、<code>FRAME TRACK &lt;track_id&gt; &lt;PNG|JPEG|BMP&gt; &lt;max_age_ms&gt; &lt;auto_session&gt;</code>，可追加 <code>NEXT &lt;source_sequence&gt; &lt;timeout_ms&gt;</code>；帧龄0..300ms，等待0..10000ms。完整语法见完整包中的《TYcapture-AI-Agent接口.md》；单EXE可使用下方提示词。</p>
 <h2>录像</h2>
 <p>主界面第三行的 <strong>录像格式</strong> 下拉选择容器与编码：<strong>H.265 MP4（推荐）</strong>、WMV 或 AVI，默认 H.265 MP4。点击 <strong>录像...</strong> 后保存对话框的文件类型与该下拉联动，也可在对话框中临时更改；文件不会覆盖已有文件，结束时点击 <strong>结束录像</strong>。H.265 码率可在 <strong>采集 &gt; H.265 码率</strong> 设置，0 为自动，1 至 100 为 Mbps。</p>
 <p>录制中，普通窗口底部状态区显示闪动红点，每 0.5 秒切换亮灭，同时保留录制时长和文件大小；结束录像后红点消失。最小模式和全屏模式隐藏该录像状态区。</p>
@@ -52,16 +61,23 @@ main{max-width:900px;margin:auto;padding:24px 24px 64px}h1{font-size:28px}h2{fon
 <p><strong>采集 &gt; 为截图添加时间戳</strong> 默认关闭；开启后截图左下角显示帧到达程序时的本地日期和时间。该时间不是相机曝光时间，录像和 Agent 帧不会添加时间戳。</p>
 <h2>显示</h2>
 <p>视图菜单提供比例、全屏、置顶、设备翻转、预览缩放和 <strong>最小模式（仅画面）</strong>。最小模式（Ctrl+M）隐藏标题栏、边框、菜单和全部控件，勾选“保持比例”时，进入后窗口自动吸附为当前画面的精确宽高比（例如 16:9），消除窗口等比留边及整数取整造成的黑边；视频内容自身的黑色区域仍保留。在最小模式画面内按住鼠标左键拖动可移动整个窗口；拖动窗口边缘或四角可调整大小，最小尺寸为 160×90 像素。“保持比例”默认勾选，进入及调整尺寸时保持画面比例；取消后可独立调整宽度和高度。普通窗口最小宽度为 820 像素，用于容纳控件，与保持比例无关。窗口仍无可见边框，滚轮继续以鼠标位置为焦点缩放画面，可配合 F12 置顶使用。在画面上单击右键可使用退出最小模式、置顶、暂停、录像和截图菜单，按 Esc 也可退出。</p>
-<p>停止预览后可选择 <strong>VMR9 windowless preview</strong>；该模式提供十字线。VMR9 不可用时可停止预览并切回默认渲染器。十字线只设计为预览叠加，实际显示效果与兼容性仍需在目标系统验证。</p>
+<p>点击 <strong>视图 &gt; 构图网格</strong> 可开关井字形三分线，便于把人物或主体放在交点附近。单路和分屏均可直接使用；分屏按各路图像区域分别绘制。网格只显示在预览上，不写入截图或录像，也不影响自动跟踪。特殊设备需要排查渲染兼容性时，可在 <strong>视图 &gt; 渲染器兼容性</strong> 切换 VMR9；程序会自动恢复预览。录像或正在截图时不切换渲染器。</p>
 <p>图片和视频叠加暂不属于第一阶段功能。</p>
 <h2>本机 Agent 接口</h2>
+<h3>复制给 Agent 的提示词</h3>
+<p>将下面整段复制给 Agent，并填写任务内容。</p>
+<pre>请使用本机正在运行的 TYcapture-AI 0.6.1 完成这个任务：[填写要观察或获取的内容]。
+先定位 TYcapture-AI.exe（安装版）或 TYcapture-AI-0.6.1.exe（便携版） 的进程 ID；若有多个实例，先让我选择。连接 \\.\pipe\TYcapture-AI-v1-&lt;进程ID&gt;，仅在本机以当前 Windows 用户访问。每个连接发送一条区分大小写的 ASCII 命令，字段用单空格分隔，以 LF 结束；读取 LF 结束的响应首行，若有 length=N，再读取完整 N 字节数据，发送 ACK 加 LF 后关闭连接。每条新命令重新连接；错误首行为 ERR 0xXXXXXXXX，不把它当图像。
+先发送 STATUS。若没有预览，请告诉我；仅当我明确要求启动设备时，先用 DEVICES 取得设备的 id_utf8_base64，再发送 START &lt;id_utf8_base64&gt;。不要擅自停止预览、切换设备或修改控制参数。需要自动目标时，提示我在程序的视图或画面右键菜单勾选“自动目标跟踪”；接口没有远程开关命令。
+自动目标：发送 TRACKS GET，读取 UTF-8 JSON；只从 enabled=true 且 state=visible、含 roi 的 tracks 中选择目标，记录非零 track_id 与 auto_session。发送 FRAME TRACK &lt;track_id&gt; PNG 300 &lt;auto_session&gt; 获取新鲜裁剪图。需要后续帧时，取成功响应中的 source_sequence，发送 FRAME TRACK &lt;track_id&gt; PNG 300 &lt;auto_session&gt; NEXT &lt;source_sequence&gt; 1000。max_age_ms 只能是 0..300，NEXT 的 timeout_ms 只能是 0..10000；NEXT 比较的是原来源序号，不能使用 composite_sequence。auto_session 不是普通预览 session。
+searching、帧过期、身份或视图变化、关闭及忙碌时，不使用旧框或整帧替代裁剪；限时重查 TRACKS GET，等待新鲜目标。最多 8 个连接，但自动裁剪同时仅有一个租约，避免并发轰炸。标签和 track_id 可能误判或更换；先核对实际图像再描述人物或物体，不把标签当作身份保证。仅按本次任务需要保存或分享图像。</pre>
 <p>运行中的每个进程提供命名管道 <code>\\.\pipe\TYcapture-AI-v1-&lt;进程ID&gt;</code>。每次连接发送一行 ASCII 命令，以换行结束；读取完整响应后发送 <code>ACK\n</code>。接口只接受本机同一 Windows 用户及系统账户。</p>
 <p>常用命令包括 <code>STATUS</code>、<code>DEVICES</code>、<code>DEVICE</code>、<code>SPLIT</code>（分屏槽位状态，只读）、<code>CONTROL GET &lt;session&gt; brightness</code>、<code>CONTROL SET &lt;session&gt; brightness 128 manual</code> 和 <code>FRAME PNG 2000 &lt;session&gt;</code>。帧、设备列表等响应包含 <code>length</code>，首行后紧跟相应长度的数据。</p>
 <p>分屏预览期间 <code>STATUS</code> 额外返回 <code>split=1</code>、<code>slots</code> 和分屏会话号；<code>SPLIT</code> 返回每个槽位的设备、软件缩放比例、镜像开关和驱动缩放值，非分屏状态返回错误。</p>
 <p>建议使用会话号防止控制旧设备。参数设置后的下一帧不一定已经反映驱动变化。完整命令、响应字段、错误与验证范围见项目中的 <code>TYcapture-AI-Agent接口.md</code>。</p>
 <p>固定 ROI：先用 <code>TARGET GET &lt;session&gt;</code> 查询状态和 <code>target_revision</code>，再调用 <code>FRAME TARGET PNG 2000 &lt;session&gt; &lt;target_revision&gt;</code>。连续读取使用 <code>FRAME TARGET NEXT PNG 2000 &lt;session&gt; &lt;target_revision&gt; &lt;after_sequence&gt; &lt;wait_ms&gt;</code>；另支持 JPEG、BMP。目标失效或版本过期返回错误，不回退整帧；原 FRAME 命令仍返回整幅画面。</p>
 <h2>调试</h2>
-<p>启动时使用 <code>TYcapture-AI-0.4.0.exe /debug</code> 可将当前 DirectShow 采集图注册到 Windows Running Object Table，供兼容的图调试工具连接。停止预览或关闭程序时撤销注册；图重建后重新注册。注册失败时预览启动会报错。微软文档指出 Windows Vista 及以后使用 GraphEdit 连接远程图需要注册 Windows SDK 的 <code>proppage.dll</code>；本机 GraphEdit 连接尚未验证。调试模式可能允许其他程序查看或控制采集图。</p>
+<p>启动时使用 <code>TYcapture-AI.exe /debug</code>（安装版）或 <code>TYcapture-AI-0.6.1.exe /debug</code>（便携版） 可将当前 DirectShow 采集图注册到 Windows Running Object Table，供兼容的图调试工具连接。停止预览或关闭程序时撤销注册；图重建后重新注册。注册失败时预览启动会报错。微软文档指出 Windows Vista 及以后使用 GraphEdit 连接远程图需要注册 Windows SDK 的 <code>proppage.dll</code>；本机 GraphEdit 连接尚未验证。调试模式可能允许其他程序查看或控制采集图。</p>
 <h2>快捷键</h2>
 <table><thead><tr><th>按键</th><th>操作</th></tr></thead><tbody>
 <tr><td>Enter</td><td>候选模式确认第一个候选；其他可截图状态下截图</td></tr><tr><td>1 / 2 / 3</td><td>候选模式选择对应编号</td></tr><tr><td>Ctrl+L</td><td>截图</td></tr><tr><td>Ctrl+C</td><td>开始录像</td></tr><tr><td>Esc</td><td>先取消正在进行的候选或框选；否则停止录像，或退出全屏 / 最小模式</td></tr>
@@ -72,11 +88,11 @@ main{max-width:900px;margin:auto;padding:24px 24px 64px}h1{font-size:28px}h2{fon
 </tbody></table>
 <section id="version-history">
 <h2>版本与更新历史</h2>
-<p>当前软件版本为 <strong>0.4.0</strong>，发布日期 <strong>2026-11-11</strong>；Windows 文件及产品版本为 <strong>0.4.0.0</strong>。</p>
+<p>当前软件版本为 <strong>0.6.1</strong>，发布日期 <strong>2026-12-15</strong>。Windows 文件及产品版本为 <strong>0.6.1.0</strong>。</p>
 <p>“关于”页仅显示版本号和意见反馈邮箱 <a href="mailto:13417122@qq.com">13417122@qq.com</a>；点击邮箱调用系统默认邮件客户端。</p>
-<p>0.2.0 新增手动固定区域及版本化 Agent 裁剪帧；0.2.1 修复框选期间和固定后的画面闪烁；0.3.0 新增显著性候选辅助选择固定 ROI；0.4.0 改为离线通用主体轮廓候选，仍需人工确认。具体离线与实机验证记录见同版实施计划；历史 v20 的录像实机记录不代表本版已完成录像全量复测。</p>
-<p>更新历史见 <a href="CHANGELOG.md">CHANGELOG.md</a>；带截图的操作说明见 <a href="TYcapture-AI-一期用户手册.pdf">PDF 用户手册</a>。两者均内置于 EXE，完整包也提供独立文档。</p>
-<p>软件更新时同步更新手册，软件与手册版本一致，功能和操作说明同步；界面变化时更新截图并复查排版。本手册图7为0.4.0默认模型对历史真实USB屏幕照片的诊断回放界面，不是当前实时镜头或产品文件输入功能；图1/8/9沿用0.3.0固定ROI/旧显著性布局，仅说明已有交互，不代表本版模型效果。图2–6保留更早来源，各图均标明版本。</p>
-<p>本次发布增加独立的 0.4.0 目录及 ZIP，现有历史 ZIP 和目录原样保留，禁止覆盖旧包。</p>
+<p>0.2.0 新增手动固定区域及版本化 Agent 裁剪帧；0.2.1 修复框选期间和固定后的画面闪烁；0.3.0 新增显著性候选辅助选择固定 ROI；0.4.0 改为离线通用主体轮廓候选，仍需人工确认；0.5.0历史版本新增显式单目标跟踪；0.6.0主入口改为持续自动多目标。具体离线与实机验证记录见同版实施计划；历史 v20 的录像实机记录不代表本版已完成录像全量复测。</p>
+<p>更新历史见内置 <a href="CHANGELOG.md">CHANGELOG.md</a>；完整包另提供带截图的 Word 用户手册。</p>
+<p>同版 Word 用户手册使用实际0.6.0主界面，图注明确标注人物拼图、公开动物/物品/手机照片及既有LED实拍照片受控回放来源；不代表当前摄像头连续跟踪验收，不提供产品文件输入功能。</p>
+<p>选择<strong>帮助 &gt; 检查更新</strong>查询 GitHub Releases。确认后程序下载并校验安装包。安装向导沿用原安装目录，发现 TYcapture-AI 仍在运行时可提示并自动关闭。请先结束录像和截图任务。便携版迁移完成后，可从开始菜单的 TYcapture-AI 快捷方式启动安装版。<a href="https://github.com/hoursjl/TYCapture-AI/releases">GitHub Releases</a></p>
 </section>
 </main></body></html>

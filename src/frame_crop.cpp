@@ -17,6 +17,9 @@ HRESULT crop_frame(const VideoFrame& frame, const RECT& roi, VideoFrame& output)
         VideoFrame result;
         result.width = width; result.height = height; result.stride = static_cast<long>(stride);
         result.sequence = frame.sequence; result.received_tick = frame.received_tick; result.received_utc = frame.received_utc;
+        // Provenance stays in the original analyzed canvas, not crop coordinates.
+        result.sources = frame.sources; result.source_count = frame.source_count;
+        result.source_canvas_width = frame.source_canvas_width; result.source_canvas_height = frame.source_canvas_height;
         result.pixels.assign(static_cast<size_t>(stride * height), 0);
         for (long y = 0; y < height; ++y) {
             const long row = frame.bottom_up ? frame.height - 1 - roi.top - y : roi.top + y;

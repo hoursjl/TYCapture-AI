@@ -37,6 +37,17 @@ constexpr DWORD kInBufferSize = 8u * 1024u;
 constexpr size_t kChunkLimit = 256u * 1024u;
 constexpr size_t kRequestLimit = 1024;
 
+const char* target_state(const FocusTargetSnapshot& t) {
+    switch (t.tracking_state) {
+    case TrackingState::FixedRoi: return "fixed_roi";
+    case TrackingState::Initializing: return "initializing";
+    case TrackingState::Tracking: return "tracking";
+    case TrackingState::Suspect: return "suspect";
+    case TrackingState::Lost: return "lost";
+    default: return t.reason.empty() || t.reason == "cleared" ? "none" : "invalidated";
+    }
+}
+
 }
 
 PipeServer::~PipeServer() { stop(); }
@@ -119,9 +130,12 @@ void PipeServer::reset(Connection& connection) {
     connection.header.clear();
     connection.image.clear();
     connection.offset = 0;
+    // A disconnected encoder still owns its one captured-frame lease until poll.
+    if (!connection.encoding_target) { connection.target_lease.reset(); connection.auto_lease.reset(); }
 }
 
 void PipeServer::respond_error(Connection& connection, HRESULT hr) {
+    if (!connection.encoding_target) { connection.target_lease.reset(); connection.auto_lease.reset(); }
     std::ostringstream text;
     text << "ERR 0x" << std::hex << std::uppercase << std::setfill('0') << std::setw(8) << static_cast<unsigned long>(hr) << '\n';
     connection.header = text.str();
@@ -130,7 +144,7 @@ void PipeServer::respond_error(Connection& connection, HRESULT hr) {
     connection.state = State::Writing;
 }
 
-void PipeServer::finish_frame(Connection& connection, Preview& preview, AgentFrameResult result) {
+void PipeServer::finish_frame(Connection& connection, Preview& preview, AgentFrameResult result) try {
     HRESULT hr = result.hr;
     if (SUCCEEDED(hr)) hr=check_target(connection,false,preview.session_id(),preview.geometry_revision());
     if (SUCCEEDED(hr) && !preview.running()) hr = VFW_E_NOT_CONNECTED;
@@ -143,15 +157,17 @@ void PipeServer::finish_frame(Connection& connection, Preview& preview, AgentFra
     text << "OK FRAME format=" << format << " width=" << result.width << " height=" << result.height
          << " sequence=" << result.sequence << " received_utc_filetime=" << result.received_utc
          << " session=" << result.session << " id_utf8_base64=" << device;
-    append_target_header(text,connection);
+    hr=append_target_header(text,connection);
+    if(FAILED(hr)){respond_error(connection,hr);return;}
     text << " length=" << result.image.size() << '\n';
+    if(!text.good()){respond_error(connection,E_OUTOFMEMORY);return;}
     connection.header = text.str();
     connection.image = std::move(result.image);
     connection.offset = 0;
     connection.state = State::Writing;
-}
+} catch(const std::bad_alloc&) { respond_error(connection,E_OUTOFMEMORY); }
 
-void PipeServer::finish_split_frame(Connection& connection, SplitCapture& split, AgentFrameResult result) {
+void PipeServer::finish_split_frame(Connection& connection, SplitCapture& split, AgentFrameResult result) try {
     HRESULT hr = result.hr;
     if (SUCCEEDED(hr)) hr=check_target(connection,true,split.session_id(),split.geometry_revision());
     if (SUCCEEDED(hr) && (!split.running() || split.session_id() != result.session)) hr = HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
@@ -164,18 +180,34 @@ void PipeServer::finish_split_frame(Connection& connection, SplitCapture& split,
     std::string device;
     if (FAILED(encode_identity(L"TYcapture-AI:split", device))) { respond_error(connection, E_FAIL); return; }
     text << device;
-    append_target_header(text,connection);
+    hr=append_target_header(text,connection);
+    if(FAILED(hr)){respond_error(connection,hr);return;}
     text << " length=" << result.image.size() << '\n';
+    if(!text.good()){respond_error(connection,E_OUTOFMEMORY);return;}
     connection.header = text.str();
     connection.image = std::move(result.image);
     connection.offset = 0;
     connection.state = State::Writing;
-}
+} catch(const std::bad_alloc&) { respond_error(connection,E_OUTOFMEMORY); }
 
 HRESULT PipeServer::check_target(const Connection& connection, bool split, std::uint64_t session, std::uint64_t geometry) const {
+    if (connection.pending_frame.track_frame) {
+        if (!automatic_ || !automatic_->enabled() || automatic_->auto_session()!=connection.pending_frame.expected_session)
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        if (!connection.auto_lease) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        if(connection.auto_capture_split!=split || connection.auto_capture_session!=session || connection.auto_capture_geometry!=geometry)
+            return HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+        const auto now=GetTickCount64(),tick=connection.auto_lease->track.source.received_tick;
+        if (tick>now || now-tick>connection.pending_frame.max_age_ms) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+        return automatic_->validate_target(*connection.auto_lease,now);
+    }
     if (!connection.pending_frame.target_frame) return S_OK;
     if (!target_ || (!target_->snapshot().active && target_->snapshot().reason.empty())) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
-    return target_->validate(split,session,geometry,connection.pending_frame.target_revision);
+    const HRESULT hr=target_->validate(split,session,geometry,connection.pending_frame.target_revision);
+    if (FAILED(hr)) return hr;
+    if (connection.target_lease) return tracking_ ?
+        tracking_->validate_target(*connection.target_lease,GetTickCount64(),connection.pending_frame.max_age_ms) : VFW_E_WRONG_STATE;
+    return S_OK;
 }
 
 HRESULT PipeServer::prepare_target_frame(Connection& connection, VideoFrame& frame, bool split,
@@ -183,6 +215,18 @@ HRESULT PipeServer::prepare_target_frame(Connection& connection, VideoFrame& fra
     if (!connection.pending_frame.target_frame) return S_OK;
     HRESULT hr=check_target(connection,split,session,geometry);
     if (FAILED(hr)) return hr;
+    if (target_->snapshot().tracking_state == TrackingState::Tracking) {
+        if (!tracking_ || connection.encoding_target) return HRESULT_FROM_WIN32(ERROR_BUSY);
+        std::shared_ptr<const TrackingTargetLease> lease;
+        hr=tracking_->acquire_target(GetTickCount64(),connection.pending_frame.max_age_ms,lease);
+        if (FAILED(hr)) return hr;
+        connection.target_snapshot=lease->pair->snapshot;
+        // Crop the captured pair, never the newest capture with an older position.
+        VideoFrame cropped;
+        hr=crop_frame(*lease->pair->analyzed.frame,connection.target_snapshot.roi,cropped);
+        if (SUCCEEDED(hr)) { frame=std::move(cropped); connection.target_lease=std::move(lease); }
+        return hr;
+    }
     connection.target_snapshot=target_->snapshot();
     const auto& target=connection.target_snapshot;
     if (frame.width != target.frame_width || frame.height != target.frame_height) {
@@ -195,8 +239,28 @@ HRESULT PipeServer::prepare_target_frame(Connection& connection, VideoFrame& fra
     return hr;
 }
 
-void PipeServer::append_target_header(std::ostringstream& text, const Connection& connection) const {
-    if (!connection.pending_frame.target_frame) return;
+HRESULT PipeServer::append_target_header(std::ostringstream& text, const Connection& connection) const {
+    if (connection.pending_frame.track_frame && connection.auto_lease) {
+        const auto& t=connection.auto_lease->track;
+        std::string source,label;
+        HRESULT hr=encode_identity(t.source.source_id,source);
+        if(SUCCEEDED(hr))hr=encode_identity(std::wstring(ObjectDetector::class_name_wide(t.class_id))+std::to_wstring(t.class_ordinal),label);
+        if(FAILED(hr))return hr;
+        text << " track_id=" << t.track_id << " auto_session=" << t.mode_generation
+             << " class_id=" << t.class_id << " class_ordinal=" << t.class_ordinal << " label_utf8_base64=" << label
+             << " track_state=visible visibility_revision=" << t.visibility_revision << " position_revision=" << t.position_revision
+             << " view_revision=" << t.source.view_revision << " source_session=" << t.source.session
+             << " slot=" << t.source.slot << " source_id_utf8_base64=" << source
+             << " source_sequence=" << t.source.sequence << " source_received_tick_ms=" << t.source.received_tick
+             << " source_received_utc_filetime=" << t.source.received_utc
+             << " composite_sequence=" << connection.auto_lease->packet->frame->sequence
+             << " composite_received_utc_filetime=" << connection.auto_lease->packet->frame->received_utc
+             << " frame_width=" << t.frame_width << " frame_height=" << t.frame_height
+             << " roi_x=" << t.roi.left << " roi_y=" << t.roi.top
+             << " roi_width=" << t.roi.right-t.roi.left << " roi_height=" << t.roi.bottom-t.roi.top;
+        return S_OK;
+    }
+    if (!connection.pending_frame.target_frame) return S_OK;
     const auto& t=connection.target_snapshot;
     std::string source;
     encode_identity(t.source_id,source);
@@ -204,11 +268,75 @@ void PipeServer::append_target_header(std::ostringstream& text, const Connection
          << " frame_width=" << t.frame_width << " frame_height=" << t.frame_height
          << " roi_x=" << t.roi.left << " roi_y=" << t.roi.top
          << " roi_width=" << t.roi.right-t.roi.left << " roi_height=" << t.roi.bottom-t.roi.top
-         << " slot=" << t.slot << " source_id_utf8_base64=" << source;
+         << " slot=" << t.slot << " source_id_utf8_base64=" << source
+         << " position_revision=" << t.position_revision << " tracking_sequence=" << t.tracking_sequence
+         << " source_sequence=" << t.source_sequence << " source_received_utc_filetime=" << t.source_received_utc
+         << " tracking_score=" << t.tracking_score << " tracking_state=" << target_state(t);
+    return S_OK;
 }
 
-void PipeServer::start_frame(Connection& connection, Preview& preview, SplitCapture* split) {
+void PipeServer::start_frame(Connection& connection, Preview& preview, SplitCapture* split) try {
     const auto& command = connection.pending_frame;
+    const bool split_mode=split != nullptr;
+    const auto tracking_session=split ? split->session_id() : preview.session_id();
+    const auto geometry=split ? split->geometry_revision() : preview.geometry_revision();
+    if (command.track_frame) {
+        // Reusing a disconnected connection must not release its running encode.
+        if(connection.encoding_target){respond_error(connection,HRESULT_FROM_WIN32(ERROR_BUSY));return;}
+        HRESULT hr=!(split ? split->running() : preview.running()) ? VFW_E_NOT_CONNECTED :
+            !automatic_ || !automatic_->enabled() || automatic_->auto_session()!=command.expected_session ?
+            HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) : S_OK;
+        std::shared_ptr<const AutoTrackLease> lease;
+        if (SUCCEEDED(hr)) hr=automatic_->acquire_target(command.track_id,GetTickCount64(),lease);
+        if (SUCCEEDED(hr) && command.wait_for_new && lease->track.source.sequence<=command.after_sequence) hr=E_PENDING;
+        if (SUCCEEDED(hr)) {
+            connection.auto_lease=std::move(lease);
+            connection.auto_capture_session=tracking_session;connection.auto_capture_geometry=geometry;connection.auto_capture_split=split_mode;
+            hr=check_target(connection,split_mode,tracking_session,geometry);
+        }
+        VideoFrame frame;
+        if (SUCCEEDED(hr)) hr=crop_frame(*connection.auto_lease->packet->frame,connection.auto_lease->track.roi,frame);
+        if (FAILED(hr)) {
+            lease.reset(); connection.auto_lease.reset();
+            const bool waitable=hr==E_PENDING || hr==HRESULT_FROM_WIN32(ERROR_BUSY) || hr==HRESULT_FROM_WIN32(ERROR_TIMEOUT) ||
+                (automatic_ && automatic_->enabled() && automatic_->auto_session()==command.expected_session && hr==HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH));
+            if (command.wait_for_new && waitable && GetTickCount64()<connection.frame_deadline) connection.state=State::WaitingFrame;
+            else respond_error(connection,command.wait_for_new && waitable ? HRESULT_FROM_WIN32(ERROR_TIMEOUT) : hr);
+            return;
+        }
+        // NEXT and the generic sequence field use this track's original source clock.
+        frame.sequence=connection.auto_lease->track.source.sequence;
+        frame.received_tick=connection.auto_lease->track.source.received_tick;
+        frame.received_utc=connection.auto_lease->track.source.received_utc;
+        hr=connection.worker.start(std::move(frame),command.format,tracking_session,split ? L"TYcapture-AI:split" : preview.device_id(),completion_window_,kAgentFrameReadyMessage);
+        if (FAILED(hr)) respond_error(connection,hr);
+        else { connection.encoding_target=true; connection.pending_format=command.format; connection.state=State::Processing; }
+        return;
+    }
+    if (command.target_frame && target_ && target_->snapshot().tracking_state != TrackingState::FixedRoi) {
+        const auto& t=target_->snapshot();
+        HRESULT hr=!(split ? split->running() : preview.running()) ? VFW_E_NOT_CONNECTED :
+            tracking_session!=command.expected_session || t.session!=tracking_session || t.split!=split_mode || t.view_revision!=geometry ||
+            t.target_revision!=command.target_revision ? HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH) : S_OK;
+        VideoFrame frame;
+        if (SUCCEEDED(hr)) hr=prepare_target_frame(connection,frame,split_mode,tracking_session,geometry);
+        if (SUCCEEDED(hr) && command.wait_for_new && frame.sequence<=command.after_sequence) {
+            connection.target_lease.reset(); hr=E_PENDING;
+        }
+        const bool live=t.tracking_state==TrackingState::Initializing || t.tracking_state==TrackingState::Tracking || t.tracking_state==TrackingState::Suspect;
+        const bool waitable=hr==E_PENDING || hr==HRESULT_FROM_WIN32(ERROR_BUSY) || hr==HRESULT_FROM_WIN32(ERROR_TIMEOUT) ||
+            (live && hr==HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        if (command.wait_for_new && waitable) {
+            if (GetTickCount64()<connection.frame_deadline) connection.state=State::WaitingFrame;
+            else respond_error(connection,HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+            return;
+        }
+        if (SUCCEEDED(hr)) hr=connection.worker.start(std::move(frame),command.format,tracking_session,split ? L"TYcapture-AI:split" : preview.device_id(),
+                                                     completion_window_,kAgentFrameReadyMessage);
+        if (FAILED(hr)) respond_error(connection,hr);
+        else { connection.encoding_target=true; connection.pending_format=command.format; connection.state=State::Processing; }
+        return;
+    }
     const HRESULT target_hr=check_target(connection,split != nullptr,split ? split->session_id() : preview.session_id(),
                                          split ? split->geometry_revision() : preview.geometry_revision());
     if (FAILED(target_hr)) { respond_error(connection,target_hr); return; }
@@ -245,15 +373,57 @@ void PipeServer::start_frame(Connection& connection, Preview& preview, SplitCapt
     if (SUCCEEDED(hr)) hr = connection.worker.start(std::move(frame), command.format, session, device);
     if (FAILED(hr)) respond_error(connection, hr);
     else { connection.pending_format = command.format; connection.state = State::Processing; }
-}
+} catch(const std::bad_alloc&) { respond_error(connection,E_OUTOFMEMORY); }
 
 void PipeServer::respond(Connection& connection, Preview& preview, HWND parent, SplitCapture* split) {
     AgentCommand command{};
     AgentResponse response{};
     const bool parsed = parse_agent_command(connection.request, command);
     if (split && parsed && command.kind != AgentCommandKind::Frame &&
-        command.kind != AgentCommandKind::Status && command.kind != AgentCommandKind::Split && command.kind != AgentCommandKind::Target) {
+        command.kind != AgentCommandKind::Status && command.kind != AgentCommandKind::Split && command.kind != AgentCommandKind::Target && command.kind != AgentCommandKind::Tracks) {
         respond_error(connection, VFW_E_WRONG_STATE);
+        return;
+    }
+    if (parsed && command.kind == AgentCommandKind::Tracks) {
+        try {
+            std::vector<AutoTrackSnapshot> tracks;
+            const auto now=GetTickCount64();
+            const HRESULT hr=automatic_ ? automatic_->list(now,tracks) : S_OK;
+            if (FAILED(hr)) { respond_error(connection,hr); return; }
+            unsigned visible=0;for(const auto& t:tracks) if(t.state==AutoTrackState::Visible) ++visible;
+            std::ostringstream json;
+            json << "{\"enabled\":" << (automatic_ && automatic_->enabled() ? "true" : "false")
+                 << ",\"auto_session\":" << (automatic_ ? automatic_->auto_session() : 0)
+                 << ",\"state\":\"" << (automatic_ && automatic_->enabled() ? visible ? "visible" : "searching" : "off") << "\",\"tracks\":[";
+            bool first=true;
+            for (const auto& t:tracks) {
+                std::string source,name,label;
+                HRESULT identity_hr=encode_identity(t.source.source_id,source);
+                if (SUCCEEDED(identity_hr)) identity_hr=encode_identity(ObjectDetector::class_name_wide(t.class_id),name);
+                if (SUCCEEDED(identity_hr)) identity_hr=encode_identity(std::wstring(ObjectDetector::class_name_wide(t.class_id))+std::to_wstring(t.class_ordinal),label);
+                if (FAILED(identity_hr)) { respond_error(connection,identity_hr); return; }
+                if(!first)json<<',';first=false;
+                json << "{\"track_id\":" << t.track_id << ",\"auto_session\":" << t.mode_generation
+                     << ",\"state\":\"" << (t.state==AutoTrackState::Visible ? "visible" : "searching")
+                     << "\",\"class_id\":" << t.class_id << ",\"class_ordinal\":" << t.class_ordinal
+                     << ",\"class_name_utf8_base64\":\"" << name << "\",\"label_utf8_base64\":\"" << label
+                     << "\",\"source_id_utf8_base64\":\"" << source << "\",\"source_session\":" << t.source.session
+                     << ",\"slot\":" << t.source.slot << ",\"view_revision\":" << t.source.view_revision
+                     << ",\"source_sequence\":" << t.source.sequence << ",\"source_received_tick_ms\":" << t.source.received_tick
+                     << ",\"source_received_utc_filetime\":" << t.source.received_utc
+                     << ",\"frame_width\":" << t.frame_width << ",\"frame_height\":" << t.frame_height
+                     << ",\"position_revision\":" << t.position_revision << ",\"visibility_revision\":" << t.visibility_revision;
+                // Searching retains identity metadata but has no effective crop rectangle.
+                if(t.state==AutoTrackState::Visible) json << ",\"roi\":{\"x\":" << t.roi.left << ",\"y\":" << t.roi.top
+                     << ",\"width\":" << t.roi.right-t.roi.left << ",\"height\":" << t.roi.bottom-t.roi.top << '}';
+                json << '}';
+            }
+            json << "]}";
+            if(!json.good()){respond_error(connection,E_OUTOFMEMORY);return;}
+            const auto body=json.str();connection.image.assign(body.begin(),body.end());
+            connection.header="OK TRACKS length="+std::to_string(body.size())+"\n";
+            connection.offset=0;connection.state=State::Writing;
+        } catch(const std::bad_alloc&) { respond_error(connection,E_OUTOFMEMORY); }
         return;
     }
     if (parsed && command.kind == AgentCommandKind::Target) {
@@ -267,9 +437,12 @@ void PipeServer::respond(Connection& connection, Preview& preview, HWND parent, 
         const auto& t=target_ ? target_->snapshot() : empty;
         std::ostringstream json;
         json << "{\"active\":" << (t.active ? "true" : "false")
-             << ",\"state\":\"" << (t.active ? "fixed_roi" : t.reason.empty() || t.reason == "cleared" ? "none" : "invalidated")
+             << ",\"state\":\"" << target_state(t)
              << "\",\"reason\":\"" << t.reason << "\",\"mode\":\"" << (split ? "split" : "single")
-             << "\",\"target_revision\":" << t.target_revision << ",\"view_revision\":" << t.view_revision;
+             << "\",\"target_revision\":" << t.target_revision << ",\"view_revision\":" << t.view_revision
+             << ",\"position_revision\":" << t.position_revision << ",\"tracking_sequence\":" << t.tracking_sequence
+             << ",\"source_sequence\":" << t.source_sequence << ",\"source_received_utc_filetime\":" << t.source_received_utc
+             << ",\"tracking_score\":" << t.tracking_score;
         if (t.active) {
             std::string source;
             const HRESULT identity_hr=encode_identity(t.source_id,source);
@@ -334,6 +507,8 @@ void PipeServer::respond(Connection& connection, Preview& preview, HWND parent, 
         return;
     }
     HRESULT hr = parsed ? execute_agent_command(preview, command, response, parent) : E_INVALIDARG;
+    // A later connection in this same tick must not capture a pre-control pair.
+    synchronize_automatic_domain(preview,split);
     std::string device;
     if (SUCCEEDED(hr) && (command.kind == AgentCommandKind::Device || command.kind == AgentCommandKind::Start || command.kind == AgentCommandKind::Frame || command.kind == AgentCommandKind::Formats || command.kind == AgentCommandKind::CurrentFormat || command.kind == AgentCommandKind::SetFormat || command.kind == AgentCommandKind::ListControls || (command.expected_session && (command.kind == AgentCommandKind::GetControl || command.kind == AgentCommandKind::SetControl)))) hr = encode_identity(response.device_id, device);
     std::ostringstream text;
@@ -440,10 +615,34 @@ void PipeServer::respond(Connection& connection, Preview& preview, HWND parent, 
     connection.state = State::Writing;
 }
 
-void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusTarget* target) {
+void PipeServer::synchronize_automatic_domain(Preview& preview, SplitCapture* split) {
+    const auto session=split ? split->session_id() : preview.session_id();
+    const auto geometry=split ? split->geometry_revision() : preview.geometry_revision();
+    const bool paused=!split && preview.preview_paused();
+    if(automatic_ && automatic_->enabled() && auto_domain_controller_==automatic_ &&
+        (auto_domain_session_!=session || auto_domain_geometry_!=geometry || auto_domain_split_!=(split!=nullptr) ||
+         auto_domain_paused_!=paused || (!split && auto_domain_source_!=preview.device_id())))
+        automatic_->invalidate_sources("agent_source_changed");
+    try {
+        if(!split)auto_domain_source_=preview.device_id();else auto_domain_source_.clear();
+        auto_domain_controller_=automatic_;auto_domain_session_=session;auto_domain_geometry_=geometry;
+        auto_domain_split_=split!=nullptr;auto_domain_paused_=paused;
+    } catch(const std::bad_alloc&) {
+        // Failed domain bookkeeping must revoke, rather than rebind, an old pair.
+        if(automatic_ && automatic_->enabled())automatic_->invalidate_sources("agent_domain_oom");
+        auto_domain_controller_=nullptr;
+    }
+}
+
+void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusTarget* target, TrackingController* tracking, AutoTrackingController* automatic) {
     target_=target;
+    tracking_=tracking;
+    automatic_=automatic;
+    synchronize_automatic_domain(preview,split);
+    completion_window_=parent ? GetAncestor(parent,GA_ROOT) : nullptr;
     if (target_) target_->synchronize(split != nullptr,split ? split->session_id() : preview.session_id(),
                                       split ? split->geometry_revision() : preview.geometry_revision());
+    if (target_) target_->expire(GetTickCount64());
     if (connections_.empty()) return;
     const auto now = GetTickCount64();
     for (auto& item : connections_) {
@@ -451,7 +650,7 @@ void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusT
         if (connection.pipe == INVALID_HANDLE_VALUE) continue;
         if (connection.state != State::Processing) {
             AgentFrameResult discarded{};
-            connection.worker.poll(discarded);
+            if (connection.worker.poll(discarded)) { connection.encoding_target=false; connection.target_lease.reset(); connection.auto_lease.reset(); }
         }
         if (connection.state == State::Listening) {
             if (ConnectNamedPipe(connection.pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED) {
@@ -476,7 +675,11 @@ void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusT
         if (connection.state == State::WaitingFrame) {
             DWORD available = 0;
             if (!PeekNamedPipe(connection.pipe, nullptr, 0, nullptr, &available, nullptr)) { reset(connection); continue; }
-            if (split) {
+            if (connection.pending_frame.track_frame) {
+                // Automatic commands name an activation, not the preview session.
+                if(now>=connection.frame_deadline)respond_error(connection,HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+                else start_frame(connection,preview,split);
+            } else if (split) {
                 if (!split->running() || split->session_id() != connection.pending_frame.expected_session) start_frame(connection, preview, split);
                 else if (now >= connection.frame_deadline) respond_error(connection, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
                 else start_frame(connection, preview, split);
@@ -490,10 +693,12 @@ void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusT
             if (!PeekNamedPipe(connection.pipe, nullptr, 0, nullptr, &available, nullptr)) { note("peer_gone", "processing"); reset(connection); continue; }
             AgentFrameResult result{};
             if (connection.worker.poll(result)) {
+                connection.encoding_target=false;
                 if (split) finish_split_frame(connection, *split, std::move(result));
                 else finish_frame(connection, preview, std::move(result));
             }
-            continue;
+            // Completed encodes can write now, after the same captured-pair recheck.
+            if (connection.state != State::Writing) continue;
         }
         if (connection.state == State::Reading || connection.state == State::AwaitingAck) {
             DWORD available = 0;
@@ -516,7 +721,7 @@ void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusT
             continue;
         }
         // Recheck immediately before the first response byte, including delayed writes.
-        if (!connection.offset && connection.pending_frame.target_frame && connection.header.rfind("OK FRAME ",0)==0) {
+        if (!connection.offset && (connection.pending_frame.target_frame || connection.pending_frame.track_frame) && connection.header.rfind("OK FRAME ",0)==0) {
             const HRESULT hr=check_target(connection,split != nullptr,split ? split->session_id() : preview.session_id(),
                                            split ? split->geometry_revision() : preview.geometry_revision());
             if (FAILED(hr)) { respond_error(connection,hr); continue; }
@@ -535,7 +740,10 @@ void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusT
             if (!written) { note("write_stalled", ""); reset(connection); continue; }
             if (written) { connection.offset += written; connection.activity = now; }
         }
-        if (connection.offset == total) { connection.state = State::AwaitingAck; connection.request.clear(); }
+        if (connection.offset == total) {
+            connection.state=State::AwaitingAck;connection.request.clear();
+            if(!connection.encoding_target){connection.target_lease.reset();connection.auto_lease.reset();}
+        }
     }
 }
 
