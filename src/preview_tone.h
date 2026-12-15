@@ -6,9 +6,9 @@
 namespace tycapture {
 
 struct PreviewTone {
-    static constexpr int min_gamma = 20;
+    static constexpr int min_gamma = 10;
     static constexpr int max_gamma = 100;
-    static constexpr int min_white = 20;
+    static constexpr int min_white = 5;
     static constexpr int max_white = 100;
 
     int gamma = max_gamma;

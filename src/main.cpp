@@ -3450,18 +3450,16 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             break;
         }
         case kPreviewTone:
-            if (FAILED(tycapture::show_preview_tone(hwnd, preview_tone, change_preview_tone)) || save_preview_tone() != ERROR_SUCCESS)
-                SetWindowTextW(status, L"无法打开或保存预览明暗设置");
+        case kProperties:
+        case kImageControls: {
+            const auto previous = preview_tone;
+            const HRESULT hr = LOWORD(wp) == kPreviewTone ? tycapture::show_preview_tone(hwnd, preview_tone, change_preview_tone) :
+                tycapture::show_image_controls(hwnd, preview.running() ? &preview : nullptr, preview_tone, change_preview_tone);
+            if (FAILED(hr)) SetWindowTextW(status, L"无法打开设备属性或预览明暗设置");
+            else if ((previous.gamma != preview_tone.gamma || previous.white != preview_tone.white) && save_preview_tone() != ERROR_SUCCESS)
+                SetWindowTextW(status, L"无法保存预览明暗设置");
             else if (preview.running() && !split_preview_active && preview_tone.active() && !preview.software_presentation())
                 SetWindowTextW(status, L"当前预览渲染器不支持软件明暗调整");
-            break;
-        case kImageControls: {
-            const HRESULT hr = tycapture::show_image_controls(hwnd, preview);
-            if (FAILED(hr)) {
-                wchar_t error[96];
-                swprintf_s(error, L"图像控制不可用（0x%08lX）", static_cast<unsigned long>(hr));
-                SetWindowTextW(status, error);
-            }
             break;
         }
         case kRememberControls: {
@@ -3793,15 +3791,6 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             if (SUCCEEDED(hr)) hr = begin_still_snapshot(hwnd, clipboard_mode, snapshot_path, snapshot_format, false);
             if (FAILED(hr)) { wchar_t error[96]; swprintf_s(error, L"静态引脚截图不可用（0x%08lX）", static_cast<unsigned long>(hr)); SetWindowTextW(status, error); }
             else SetWindowTextW(status, L"Capturing still snapshot");
-            break;
-        }
-        case kProperties: {
-            const HRESULT hr = preview.show_device_properties(hwnd);
-            if (FAILED(hr)) {
-                wchar_t error[96];
-                swprintf_s(error, L"设备属性不可用（0x%08lX）", static_cast<unsigned long>(hr));
-                SetWindowTextW(status, error);
-            }
             break;
         }
         case kVideoCodecProperties: {

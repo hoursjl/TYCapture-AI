@@ -40,6 +40,7 @@ Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\TYcapture-AI"; Filename: "{app}\TYcapture-AI.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\TYcapture-AI"; Filename: "{app}\TYcapture-AI.exe"; WorkingDir: "{app}"
 
 [Run]
 Filename: "{app}\TYcapture-AI.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,TYcapture-AI}"; Flags: nowait postinstall skipifsilent
