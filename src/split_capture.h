@@ -33,8 +33,10 @@ public:
     HRESULT refresh(std::uint64_t session, std::uint64_t max_age_ms);
     HRESULT get_frame(std::uint64_t session, std::uint64_t max_age_ms,
                       std::uint64_t after_sequence, VideoFrame& output) const;
-    HRESULT adjust_zoom(unsigned int slot, int direction, bool& driver, unsigned int& percent, VideoControl& control);
-    // Per-slot normalized [0,1] focus point driven by the mouse position.
+    HRESULT adjust_zoom(unsigned int slot, int direction, double pointer_x, double pointer_y,
+                        bool& driver, unsigned int& percent, VideoControl& control);
+    // Read the crop without querying hardware controls on the input path.
+    bool zoom_view(unsigned int slot, unsigned int& percent, double& x, double& y) const;
     void set_zoom_focus(unsigned int slot, double focus_x, double focus_y);
     HRESULT set_mirror(unsigned int slot, bool enabled);
     bool slot_status(unsigned int slot, SplitSlotStatus& status) const;

@@ -109,15 +109,26 @@ bool SplitCapture::slot_status(unsigned int slot, SplitSlotStatus& status) const
     return true;
 }
 
-HRESULT SplitCapture::adjust_zoom(unsigned int slot, int direction, bool& driver, unsigned int& percent, VideoControl& control) {
+bool SplitCapture::zoom_view(unsigned int slot, unsigned int& percent, double& x, double& y) const {
+    if (!has_source(slot)) return false;
+    percent = zoom_percent_[slot];
+    x = focus_x_[slot];
+    y = focus_y_[slot];
+    return true;
+}
+
+HRESULT SplitCapture::adjust_zoom(unsigned int slot, int direction, double pointer_x, double pointer_y,
+                                  bool& driver, unsigned int& percent, VideoControl& control) {
     driver = false; control = {}; percent = 100;
     if (!running()) return VFW_E_NOT_CONNECTED;
     if (slot >= slots_ || !sources_[slot]) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     percent = zoom_percent_[slot];
     if (!direction) return S_OK;
-    // Wheel zoom is software crop with per-slot mouse focus; driver CameraControl_Zoom stays agent-only.
-    const unsigned int next=split_zoom_step(percent,direction);
-    if (next != percent) ++geometry_revision_;
+    const unsigned int next = split_zoom_step(percent, direction);
+    if (next == percent) return S_OK;
+    focus_x_[slot] = anchored_zoom_focus(focus_x_[slot], pointer_x, percent, next);
+    focus_y_[slot] = anchored_zoom_focus(focus_y_[slot], pointer_y, percent, next);
+    ++geometry_revision_;
     percent = zoom_percent_[slot] = next;
     return S_OK;
 }

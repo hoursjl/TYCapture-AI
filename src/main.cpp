@@ -654,39 +654,76 @@ bool minimal_pointer_message(HWND hwnd, const MSG& message) {
     return false;
 }
 
-// Map a client point on the video surface to normalized source-frame focus in [0,1].
-// Mirroring runs after the crop, so flip x back to source-frame coordinates.
-bool preview_focus_from_point(POINT pt, double& focus_x, double& focus_y) {
-    RECT client{};
-    if (!GetClientRect(display, &client)) return false;
-    const RECT video = preview.display_rect(client.right - client.left, client.bottom - client.top);
-    const long video_width = video.right - video.left;
-    const long video_height = video.bottom - video.top;
-    if (video_width <= 0 || video_height <= 0) return false;
-    const long x = (std::max)(video.left, (std::min)(pt.x, video.right - 1));
-    const long y = (std::max)(video.top, (std::min)(pt.y, video.bottom - 1));
-    focus_x = static_cast<double>(x - video.left) / static_cast<double>(video_width);
-    focus_y = static_cast<double>(y - video.top) / static_cast<double>(video_height);
-    if (preview.software_mirror()) focus_x = 1.0 - focus_x;
+// Keep split hit testing and the composition grid on identical pixel boundaries.
+RECT split_display_rect(const RECT& bounds, const tycapture::VideoFrame& frame, const RECT& image) {
+    if (frame.width <= 0 || frame.height <= 0) return {};
+    const std::int64_t width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+    return {bounds.left + static_cast<LONG>(image.left * width / frame.width),
+            bounds.top + static_cast<LONG>(image.top * height / frame.height),
+            bounds.left + static_cast<LONG>(image.right * width / frame.width),
+            bounds.top + static_cast<LONG>(image.bottom * height / frame.height)};
+}
+
+struct ZoomView {
+    RECT video{};
+    int slot = -1;
+    unsigned int percent = 100;
+    double x = 0.5, y = 0.5;
+    bool mirrored = false;
+    std::uint64_t session = 0;
+};
+
+bool zoom_view_at(POINT point, ZoomView& view) {
+    RECT bounds{};
+    if (!GetClientRect(display, &bounds) || focus_selection.armed() || candidate_selection.active()) return false;
+    if (split_preview_active) {
+        view.slot = tycapture::split_slot_at(bounds, split_capture.slots(), point.x, point.y);
+        if (view.slot < 0 || !split_capture.zoom_view(view.slot, view.percent, view.x, view.y)) return false;
+        view.video = split_display_rect(bounds, split_frame, split_capture.image_rect(view.slot));
+        view.mirrored = split_capture.mirror(view.slot);
+        view.session = split_capture.session_id();
+    } else {
+        if (!preview.running()) return false;
+        view.video = preview.display_rect(bounds.right, bounds.bottom);
+        view.percent = preview.preview_zoom_percent();
+        view.x = preview.zoom_focus_x();
+        view.y = preview.zoom_focus_y();
+        view.mirrored = preview.software_mirror();
+        view.session = preview.session_id();
+    }
+    return PtInRect(&view.video, point) != FALSE;
+}
+
+ZoomView pan_view;
+POINT pan_start{};
+bool panning = false;
+
+void finish_preview_pan() {
+    if (!panning) return;
+    panning = false;
+    if (GetCapture() == display) ReleaseCapture();
+}
+
+bool begin_preview_pan(POINT point) {
+    ZoomView view;
+    if (minimal_mode || !zoom_view_at(point, view) || view.percent <= 100) return false;
+    SetCapture(display);
+    if (GetCapture() != display) return false;
+    pan_view = view;
+    pan_start = point;
+    panning = true;
     return true;
 }
 
-// For split mode, return the slot under the point and its normalized in-cell source focus.
-int split_focus_from_point(POINT pt, double& focus_x, double& focus_y) {
-    RECT bounds{};
-    if (!GetClientRect(display, &bounds)) return -1;
-    const int slot = tycapture::split_slot_at(bounds, split_capture.slots(), pt.x, pt.y);
-    if (slot < 0) return -1;
-    const RECT cell = tycapture::split_cell_rect(bounds, split_capture.slots(), slot);
-    const long cell_width = cell.right - cell.left;
-    const long cell_height = cell.bottom - cell.top;
-    if (cell_width <= 0 || cell_height <= 0) return -1;
-    const long x = (std::max)(cell.left, (std::min)(pt.x, cell.right - 1));
-    const long y = (std::max)(cell.top, (std::min)(pt.y, cell.bottom - 1));
-    focus_x = static_cast<double>(x - cell.left) / static_cast<double>(cell_width);
-    focus_y = static_cast<double>(y - cell.top) / static_cast<double>(cell_height);
-    if (split_capture.mirror(static_cast<unsigned int>(slot))) focus_x = 1.0 - focus_x;
-    return slot;
+std::uint64_t zoom_revision() {
+    return split_preview_active ? split_capture.geometry_revision() : preview.geometry_revision();
+}
+
+void sync_zoom_change(std::uint64_t previous) {
+    // Rejected and clamped gestures leave ROI and tracking bindings valid.
+    if (zoom_revision() == previous) return;
+    cancel_focus_tracking("view_changed");
+    sync_focus_target(GetParent(display));
 }
 
 // Compose the frame and guides offscreen before updating the visible surface.
@@ -802,34 +839,54 @@ bool draw_tracking_frame(HDC dc,const RECT& bounds,const RECT& rect,const tycapt
 LRESULT CALLBACK display_subclass_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     // Owner drawing replaces the entire surface; a separate erase would flash.
     if (message == WM_ERASEBKGND) return 1;
-    if (message == WM_MOUSEMOVE) {
-        if (focus_selection.armed() || candidate_selection.active()) return 0;
-        const POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        if (split_preview_active) {
-            double focus_x = 0.5, focus_y = 0.5;
-            const int slot = split_focus_from_point(pt, focus_x, focus_y);
-            if (slot >= 0 && !focus_target.snapshot().active && !tracking_live() && !tracking_requested && !automatic_tracking_enabled())
-                split_capture.set_zoom_focus(static_cast<unsigned int>(slot), focus_x, focus_y);
-        } else if (preview.running()) {
-            double focus_x = 0.5, focus_y = 0.5;
-            if (!focus_target.snapshot().active && !tracking_live() && !tracking_requested && !automatic_tracking_enabled() && preview_focus_from_point(pt, focus_x, focus_y)) preview.set_zoom_focus(focus_x, focus_y);
+    if (message == WM_CAPTURECHANGED) panning = false;
+    if (message == WM_CANCELMODE || message == WM_NCDESTROY || message == WM_LBUTTONUP) finish_preview_pan();
+    if (message == WM_LBUTTONDOWN && begin_preview_pan({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) return 0;
+    if (message == WM_MOUSEMOVE && panning) {
+        const bool split = pan_view.slot >= 0;
+        if (!(wp & MK_LBUTTON) || GetCapture() != hwnd || split != split_preview_active ||
+            focus_selection.armed() || candidate_selection.active() ||
+            pan_view.session != (split ? split_capture.session_id() : preview.session_id())) {
+            finish_preview_pan();
+            return 0;
         }
-        return DefSubclassProc(hwnd, message, wp, lp);
+        // Keep the grabbed point and slot even when crossing a cell boundary.
+        const RECT& video = pan_view.video;
+        const double scale = 100.0 / (pan_view.percent - 100);
+        const double dx = (GET_X_LPARAM(lp) - pan_start.x) * scale / (video.right - video.left);
+        const double dy = (GET_Y_LPARAM(lp) - pan_start.y) * scale / (video.bottom - video.top);
+        const double x = std::clamp(pan_view.x + (pan_view.mirrored ? dx : -dx), 0.0, 1.0);
+        const double y = std::clamp(pan_view.y - dy, 0.0, 1.0);
+        const auto previous = zoom_revision();
+        if (split) split_capture.set_zoom_focus(pan_view.slot, x, y);
+        else preview.set_zoom_focus(x, y);
+        sync_zoom_change(previous);
+        return 0;
     }
     if (message == WM_MOUSEWHEEL) {
-        if (candidate_selection.active()) return 0;
-        cancel_focus_tracking("view_changed");
+        finish_preview_pan();
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (!delta || !ScreenToClient(hwnd, &point)) return 0;
+        if (!split_preview_active && !preview.running()) {
+            SetWindowTextW(status, L"请先启动预览");
+            return 0;
+        }
+        ZoomView view;
+        if (!zoom_view_at(point, view)) return 0;
+        const RECT& video = view.video;
+        double x = static_cast<double>(point.x - video.left) / (video.right - video.left);
+        const double y = static_cast<double>(point.y - video.top) / (video.bottom - video.top);
+        if (view.mirrored) x = 1.0 - x;
+        const int direction = delta > 0 ? 1 : -1;
+        const auto previous = zoom_revision();
         if (split_preview_active) {
-            POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            ScreenToClient(hwnd, &point);
-            double focus_x = 0.5, focus_y = 0.5;
-            const int slot = split_focus_from_point(point, focus_x, focus_y);
-            if (slot < 0) return 0;
-            split_capture.set_zoom_focus(static_cast<unsigned int>(slot), focus_x, focus_y);
+            const int slot = view.slot;
             bool driver = false;
             unsigned int percent = 100;
             tycapture::VideoControl control{};
-            const HRESULT hr = split_capture.adjust_zoom(static_cast<unsigned int>(slot), GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1, driver, percent, control);
+            const HRESULT hr = split_capture.adjust_zoom(slot, direction, x, y, driver, percent, control);
+            sync_zoom_change(previous);
             wchar_t text[160];
             double ratio = 0;
             if (FAILED(hr)) swprintf_s(text, L"摄像头 %d 缩放不可用（0x%08lX）", slot + 1, static_cast<unsigned long>(hr));
@@ -840,19 +897,10 @@ LRESULT CALLBACK display_subclass_proc(HWND hwnd, UINT message, WPARAM wp, LPARA
             SetWindowTextW(status, text);
             return 0;
         }
-        if (!preview.running()) {
-            SetWindowTextW(status, L"请先启动预览");
-            return 0;
-        }
-        POINT wheel_point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        ScreenToClient(hwnd, &wheel_point);
-        double focus_x = 0.5, focus_y = 0.5;
-        preview_focus_from_point(wheel_point, focus_x, focus_y);
-        preview.set_zoom_focus(focus_x, focus_y);
-        const int direction = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1;
         bool driver = false;
         unsigned int percent = preview.preview_zoom_percent();
-        const HRESULT hr = preview.adjust_zoom(direction, driver, percent);
+        const HRESULT hr = preview.adjust_zoom(direction, x, y, driver, percent);
+        sync_zoom_change(previous);
         if (FAILED(hr)) {
             wchar_t error[96];
             swprintf_s(error, L"缩放不可用（0x%08lX）", static_cast<unsigned long>(hr));
@@ -1395,6 +1443,7 @@ void toggle_chrome(HWND hwnd) {
 }
 
 void toggle_fullscreen(HWND hwnd) {
+    finish_preview_pan();
     if (!fullscreen) {
         if (minimal_mode) { SetWindowTextW(status, L"请先退出最小模式"); return; }
         MONITORINFO monitor{sizeof(MONITORINFO)};
@@ -1502,6 +1551,7 @@ RECT minimal_window_rect(HWND hwnd, long aspect_w, long aspect_h) {
 
 // Picture-only windowed mode: no caption, border or menu; video fills the whole client.
 void toggle_minimal(HWND hwnd) {
+    finish_preview_pan();
     finish_minimal_pointer(hwnd);
     if (fullscreen) { SetWindowTextW(status, L"请先退出全屏"); return; }
     if (!minimal_mode) {
@@ -1756,12 +1806,7 @@ void draw_preview_grid(HDC dc, const RECT& bounds, const tycapture::VideoFrame* 
     for (unsigned int i = 0; i < frame->source_count; ++i) {
         const auto& source = frame->sources[i];
         if (!source.sequence || IsRectEmpty(&source.image_rect)) continue;
-        const RECT image{
-            bounds.left + static_cast<LONG>(static_cast<std::int64_t>(source.image_rect.left) * (bounds.right - bounds.left) / frame->width),
-            bounds.top + static_cast<LONG>(static_cast<std::int64_t>(source.image_rect.top) * (bounds.bottom - bounds.top) / frame->height),
-            bounds.left + static_cast<LONG>(static_cast<std::int64_t>(source.image_rect.right) * (bounds.right - bounds.left) / frame->width),
-            bounds.top + static_cast<LONG>(static_cast<std::int64_t>(source.image_rect.bottom) * (bounds.bottom - bounds.top) / frame->height)
-        };
+        const RECT image = split_display_rect(bounds, *frame, source.image_rect);
         tycapture::draw_composition_grid(dc, image);
     }
 }
@@ -1994,7 +2039,10 @@ void poll_automatic_tracking(HWND hwnd) {
     const auto now=GetTickCount64();
     const auto previous=auto_tracking_controller->latest_frame();
     auto_tracking_controller->poll(now);
-    if ((split_preview_active || (preview.running() && !preview.preview_paused())) && !focus_selection.armed() && !candidate_selection.active()) {
+    // Keep the last composite visible, but never submit it under a new crop.
+    const bool ready = split_preview_active ? split_capture.published_geometry_revision() == split_capture.geometry_revision() :
+        preview.running() && !preview.preview_paused();
+    if (ready && !focus_selection.armed() && !candidate_selection.active()) {
         tycapture::VideoFrame frame;
         if (SUCCEEDED(acquire_tracking_frame(frame,auto_input_sequence))) {
             try {
@@ -2323,6 +2371,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     switch (message) {
     case WM_CANCELMODE:
+        finish_preview_pan();
         cancel_focus_candidates(hwnd);
         cancel_focus_selection(hwnd);
         finish_minimal_pointer(hwnd);
@@ -2332,7 +2381,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (reinterpret_cast<HWND>(lp) != hwnd) minimal_pointer_hit = HTNOWHERE;
         return 0;
     case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE) { cancel_focus_candidates(hwnd); cancel_focus_selection(hwnd); finish_minimal_pointer(hwnd); }
+        if (LOWORD(wp) == WA_INACTIVE) { finish_preview_pan(); cancel_focus_candidates(hwnd); cancel_focus_selection(hwnd); finish_minimal_pointer(hwnd); }
         break;
     case WM_GETMINMAXINFO:
         if (!fullscreen) reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = minimal_mode ? POINT{160, 90} : POINT{820, 230};
@@ -2885,8 +2934,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             return TRUE;
         }
         focus_target.expire(GetTickCount64());
-        if (automatic_tracking_enabled()) {
-            sync_focus_target(hwnd);
+        const bool automatic = automatic_tracking_enabled();
+        if (automatic) sync_focus_target(hwnd);
+        // Frozen frames are uncropped. Use the regular paused draw path below.
+        if (automatic && (split_preview_active || !preview.preview_paused())) {
             const auto now=GetTickCount64();
             const auto packet=auto_tracking_controller->presentation_frame(now);
             std::vector<tycapture::AutoTrackSnapshot> tracks;
@@ -2903,7 +2954,6 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             const RECT rect=split_preview_active ? item->rcItem : preview.display_rect(width,height);
             tycapture::VideoFrame raw;
             const auto* frame=visible && packet ? packet->frame.get() :
-                !split_preview_active && preview.preview_paused() ? preview.paused_frame() :
                 SUCCEEDED(acquire_tracking_frame(raw)) ? &raw : nullptr;
             if(!draw_tracking_frame(item->hDC,item->rcItem,rect,frame,packet ? packet->work_generation : 0)) {
                 // A failed base draw cannot publish its annotations independently.
@@ -2983,7 +3033,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         const tycapture::VideoFrame* frame = preview.paused_frame();
         if (!frame && (preview.software_mirror() || preview.software_presentation()) && SUCCEEDED(preview.get_frame(live_frame, 2000, 0, false))) frame = &live_frame;
-        if (tycapture::draw_paused_frame(item->hDC, item->rcItem, rect, frame, preview.preview_zoom_percent(), preview.zoom_focus_x(), preview.zoom_focus_y()))
+        // Software and paused frames are already mirrored before this crop.
+        const double focus_x = preview.software_mirror() ? 1.0 - preview.zoom_focus_x() : preview.zoom_focus_x();
+        if (tycapture::draw_paused_frame(item->hDC, item->rcItem, rect, frame, preview.preview_zoom_percent(), focus_x, preview.zoom_focus_y()))
             paint.apply_tone(rect);
         if (frame && preview.windowless_preview_active() && preview.picture_overlay()) tycapture::draw_paused_picture(item->hDC, rect, frame->width, frame->height, *preview.picture_overlay(), preview.picture_opacity());
         draw_preview_grid(item->hDC, rect, frame);
@@ -2991,6 +3043,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         return TRUE;
     }
     case WM_CONTEXTMENU: {
+        finish_preview_pan();
         cancel_focus_candidates(hwnd);
         cancel_focus_selection(hwnd);
         finish_minimal_pointer(hwnd);
@@ -3016,6 +3069,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SIZE: {
+        finish_preview_pan();
         cancel_focus_candidates(hwnd);
         cancel_focus_selection(hwnd);
         const int width = LOWORD(lp), height = HIWORD(lp);
@@ -3116,9 +3170,10 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_COMMAND:
+        finish_preview_pan();
         switch (LOWORD(wp)) {
         case kPreview: case kStop: case kRefresh: case kProperties: case kDeviceList:
-        case kViewPause: case kViewZoom: case kSoftwareMirror: case kDeviceMirror: case kDeviceFlip:
+        case kViewPause: case kSoftwareMirror: case kDeviceMirror: case kDeviceFlip:
         case kSplitPreview2: case kSplitPreview4: case kSplitSetup: case kWindowlessPreview: case kImageControls:
         case kSplitMirrorBase: case kSplitMirrorBase+1: case kSplitMirrorBase+2: case kSplitMirrorBase+3:
             cancel_focus_tracking("view_changed"); break;
@@ -3440,7 +3495,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             break;
         }
         case kViewZoom: {
+            const auto previous = zoom_revision();
             const HRESULT hr = preview.set_preview_zoomed(!preview.preview_zoomed());
+            sync_zoom_change(previous);
             sync_pause_display();
             if (FAILED(hr)) {
                 wchar_t error[96];
@@ -3939,19 +3996,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 continue;
             }
         }
-        // The video window owns mouse messages over the video area; forward mouse moves to the
-        // display subclass so zoom focus tracks the cursor in every renderer mode.
-        if (message.message == WM_MOUSEMOVE && display && message.hwnd != display &&
+        // A renderer child can receive the press. Capture routes the rest to display.
+        if (message.message == WM_LBUTTONDOWN && display && message.hwnd != display &&
             (message.hwnd == hwnd || IsChild(display, message.hwnd))) {
             POINT point{GET_X_LPARAM(message.lParam), GET_Y_LPARAM(message.lParam)};
-            if (ClientToScreen(message.hwnd, &point)) {
-                RECT bounds{};
-                if (GetWindowRect(display, &bounds) && PtInRect(&bounds, point)) {
-                    POINT local = point;
-                    ScreenToClient(display, &local);
-                    SendMessageW(display, WM_MOUSEMOVE, message.wParam, MAKELPARAM(local.x, local.y));
-                }
-            }
+            if (ClientToScreen(message.hwnd, &point) && ScreenToClient(display, &point) && begin_preview_pan(point)) continue;
         }
         if (message.message == WM_SYSKEYDOWN && message.wParam == VK_RETURN && (message.lParam & (1LL << 29))) {
             SendMessageW(hwnd, WM_COMMAND, kViewFullscreen, 0);

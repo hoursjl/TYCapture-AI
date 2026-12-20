@@ -101,12 +101,11 @@ public:
     HRESULT set_software_presentation(bool enabled);
     bool software_presentation() const { return software_presentation_; }
     std::uint64_t geometry_revision() const { return geometry_revision_; }
-    HRESULT adjust_zoom(int direction, bool& driver_zoom, unsigned int& percent);
+    HRESULT adjust_zoom(int direction, double pointer_x, double pointer_y, bool& driver_zoom, unsigned int& percent);
     // Normalized [0,1] focus point in source-frame coordinates used by wheel zoom.
     void set_zoom_focus(double focus_x, double focus_y);
     double zoom_focus_x() const { return zoom_focus_x_; }
     double zoom_focus_y() const { return zoom_focus_y_; }
-    HRESULT apply_zoom_focus();
     bool preview_zoomed() const { return preview_zoomed_; }
     unsigned int preview_zoom_percent() const { return zoom_percent_; }
     bool preview_zoom_is_driver() const { return zoom_driver_; }
@@ -170,7 +169,7 @@ private:
     HRESULT attach_recording_still(ICaptureGraphBuilder2* builder, bool external_still);
     HRESULT get_still_sample(VideoFrame& result, std::uint64_t expected_session, bool event, std::uint64_t after_sequence) const;
     HRESULT finish_hevc_recording();
-    RECT zoom_source_rect(long width, long height, unsigned int percent) const;
+    HRESULT apply_preview_zoom(unsigned int percent, double focus_x, double focus_y);
     Microsoft::WRL::ComPtr<IGraphBuilder> graph_;
     GraphRegistration graph_registration_;
     bool debug_registration_ = false;

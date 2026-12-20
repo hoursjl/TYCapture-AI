@@ -50,8 +50,11 @@ jobs:
           } elseif ($draft -ne 'true') {
             throw "Release $tag is already public. Use a new version."
           }
-          $assets = @(Get-ChildItem -File dist | ForEach-Object FullName)
-          if ($assets.Count -ne 3) { throw 'Expected installer, portable ZIP and update manifest.' }
+          $version = $tag.Substring(1)
+          $assets = @("dist/TYcapture-AI-Setup-$version-x64.exe", 'dist/update-windows-x64.txt')
+          foreach ($asset in $assets) {
+            if (!(Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing release asset $asset." }
+          }
           gh release upload $tag @assets --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Asset upload failed.' }
           gh release edit $tag --draft=false --latest

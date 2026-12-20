@@ -6,6 +6,13 @@
 
 namespace tycapture {
 
+// Preserve the source point under the cursor as the available crop span changes.
+inline double anchored_zoom_focus(double focus, double pointer, unsigned int from, unsigned int to) {
+    if (from == to || to == 100) return focus;
+    if (from == 100) return pointer;
+    return std::clamp(pointer + (focus - pointer) * (1.0 - 100.0 / from) / (1.0 - 100.0 / to), 0.0, 1.0);
+}
+
 // Keep the output dimensions and orientation unchanged for downstream consumers.
 inline HRESULT zoom_frame(VideoFrame& frame, unsigned int percent,
                           double focus_x = 0.5, double focus_y = 0.5) {

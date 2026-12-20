@@ -565,10 +565,7 @@ void Preview::resize(int width, int height) {
     }
 }
 
-RECT Preview::zoom_source_rect(long width, long height, unsigned int percent) const {
-    double fx = zoom_focus_x_, fy = zoom_focus_y_;
-    if (!(fx >= 0.0 && fx <= 1.0)) fx = 0.5;
-    if (!(fy >= 0.0 && fy <= 1.0)) fy = 0.5;
+static RECT zoom_source_rect(long width, long height, unsigned int percent, double fx, double fy) {
     const long source_width = (std::max)(2L, width * 100L / static_cast<long>(percent));
     const long source_height = (std::max)(2L, height * 100L / static_cast<long>(percent));
     long left = static_cast<long>(fx * (width - source_width));
@@ -582,33 +579,7 @@ void Preview::set_zoom_focus(double focus_x, double focus_y) {
     if (!(focus_x >= 0.0 && focus_x <= 1.0)) focus_x = 0.5;
     if (!(focus_y >= 0.0 && focus_y <= 1.0)) focus_y = 0.5;
     if (focus_x == zoom_focus_x_ && focus_y == zoom_focus_y_) return;
-    ++geometry_revision_;
-    zoom_focus_x_ = focus_x;
-    zoom_focus_y_ = focus_y;
-    if (hevc_video_callback_) hevc_video_callback_->set_video_zoom_focus(zoom_focus_x_, zoom_focus_y_);
-    apply_zoom_focus();
-}
-
-HRESULT Preview::apply_zoom_focus() {
-    if (!running_ || !graph_ || zoom_percent_ <= 100) return S_OK;
-    if (windowless_renderer_.control()) {
-        long width = 0, height = 0;
-        HRESULT hr = get_preview_size(width, height);
-        if (FAILED(hr) || width < 2 || height < 2) return E_INVALIDARG;
-        RECT source = zoom_source_rect(width, height, zoom_percent_);
-        hr = windowless_renderer_.control()->SetVideoPosition(&source, nullptr);
-        if (SUCCEEDED(hr) && parent_) InvalidateRect(parent_, nullptr, TRUE);
-        return hr;
-    }
-    ComPtr<IBasicVideo> video;
-    HRESULT hr = graph_.As(&video);
-    long width = 0, height = 0;
-    if (SUCCEEDED(hr)) hr = video->GetVideoSize(&width, &height);
-    if (FAILED(hr) || width < 2 || height < 2) return E_INVALIDARG;
-    const RECT source = zoom_source_rect(width, height, zoom_percent_);
-    hr = video->SetSourcePosition(source.left, source.top, source.right - source.left, source.bottom - source.top);
-    if (SUCCEEDED(hr) && parent_) InvalidateRect(parent_, nullptr, TRUE);
-    return hr;
+    apply_preview_zoom(zoom_percent_, focus_x, focus_y);
 }
 
 HRESULT Preview::set_preview_zoomed(bool zoomed) {
@@ -616,60 +587,53 @@ HRESULT Preview::set_preview_zoomed(bool zoomed) {
 }
 
 HRESULT Preview::set_preview_zoom_percent(unsigned int percent) {
+    return apply_preview_zoom(percent, zoom_focus_x_, zoom_focus_y_);
+}
+
+HRESULT Preview::apply_preview_zoom(unsigned int percent, double focus_x, double focus_y) {
     if (!running_ || !graph_) return VFW_E_NOT_CONNECTED;
     if (percent < 100 || percent > 400) return E_INVALIDARG;
-    if (percent != zoom_percent_) ++geometry_revision_;
-    if (windowless_renderer_.control()) {
-        long width = 0, height = 0;
-        HRESULT hr = get_preview_size(width, height);
-        if (SUCCEEDED(hr) && (width < 2 || height < 2)) hr = E_INVALIDARG;
-        RECT source = zoom_source_rect(width, height, percent);
-        if (SUCCEEDED(hr)) hr = windowless_renderer_.control()->SetVideoPosition(&source, nullptr);
-        if (SUCCEEDED(hr)) {
-            preview_zoomed_ = percent > 100;
-            zoom_percent_ = percent;
-            if (hevc_video_callback_) { hevc_video_callback_->set_video_zoom(percent); hevc_video_callback_->set_video_zoom_focus(zoom_focus_x_, zoom_focus_y_); }
-            zoom_driver_ = false;
-            if (parent_) InvalidateRect(parent_, nullptr, TRUE);
-        }
-        return hr;
-    }
-    ComPtr<IBasicVideo> video;
-    HRESULT hr = graph_.As(&video);
     long width = 0, height = 0;
-    if (SUCCEEDED(hr)) hr = video->GetVideoSize(&width, &height);
-    if (SUCCEEDED(hr) && (width < 2 || height < 2)) hr = E_INVALIDARG;
-    if (SUCCEEDED(hr)) {
-        if (percent == 100) {
-            hr = video->SetDefaultSourcePosition();
-        } else {
-            const RECT source = zoom_source_rect(width, height, percent);
-            hr = video->SetSourcePosition(source.left, source.top, source.right - source.left, source.bottom - source.top);
-        }
+    HRESULT hr = get_preview_size(width, height);
+    if (FAILED(hr)) return hr;
+    if (width < 2 || height < 2) return E_INVALIDARG;
+    RECT source = zoom_source_rect(width, height, percent, focus_x, focus_y);
+    if (windowless_renderer_.control()) {
+        hr = windowless_renderer_.control()->SetVideoPosition(&source, nullptr);
+    } else {
+        ComPtr<IBasicVideo> video;
+        hr = graph_.As(&video);
+        if (SUCCEEDED(hr)) hr = percent == 100 ? video->SetDefaultSourcePosition() :
+            video->SetSourcePosition(source.left, source.top, source.right - source.left, source.bottom - source.top);
     }
-    if (SUCCEEDED(hr)) {
-        preview_zoomed_ = percent > 100;
-        zoom_percent_ = percent;
-        if (hevc_video_callback_) { hevc_video_callback_->set_video_zoom(percent); hevc_video_callback_->set_video_zoom_focus(zoom_focus_x_, zoom_focus_y_); }
-        zoom_driver_ = false;
-        if (parent_) InvalidateRect(parent_, nullptr, TRUE);
+    if (FAILED(hr)) return hr;
+
+    // Only an accepted crop changes tracking geometry and the recording callback.
+    if (percent != zoom_percent_ || focus_x != zoom_focus_x_ || focus_y != zoom_focus_y_) ++geometry_revision_;
+    preview_zoomed_ = percent > 100;
+    zoom_driver_ = false;
+    zoom_percent_ = percent;
+    zoom_focus_x_ = focus_x;
+    zoom_focus_y_ = focus_y;
+    if (hevc_video_callback_) {
+        hevc_video_callback_->set_video_zoom(percent);
+        hevc_video_callback_->set_video_zoom_focus(focus_x, focus_y);
     }
+    if (parent_) InvalidateRect(parent_, nullptr, TRUE);
     return hr;
 }
 
-HRESULT Preview::adjust_zoom(int direction, bool& driver_zoom, unsigned int& percent) {
+HRESULT Preview::adjust_zoom(int direction, double pointer_x, double pointer_y, bool& driver_zoom, unsigned int& percent) {
     driver_zoom = false;
     percent = zoom_percent_;
     if (!running_) return VFW_E_NOT_CONNECTED;
     if (direction == 0) return S_OK;
-    // Wheel zoom is always a software crop so it can follow the mouse focus consistently
-    // across preview, recording and agent frames. Driver CameraControl_Zoom stays available
-    // through the agent interface for callers that explicitly request optical/driver zoom.
-    zoom_driver_ = false;
     const int next = static_cast<int>(zoom_percent_) + (direction > 0 ? 25 : -25);
-    const unsigned int target = static_cast<unsigned int>((std::max)(100, (std::min)(400, next)));
-    const HRESULT hr = set_preview_zoom_percent(target);
-    percent = target;
+    const unsigned int target = static_cast<unsigned int>(std::clamp(next, 100, 400));
+    if (target == percent) return S_OK;
+    const HRESULT hr = apply_preview_zoom(target, anchored_zoom_focus(zoom_focus_x_, pointer_x, percent, target),
+                                                anchored_zoom_focus(zoom_focus_y_, pointer_y, percent, target));
+    percent = zoom_percent_;
     return hr;
 }
 
