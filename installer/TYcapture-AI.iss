@@ -11,6 +11,8 @@ AppPublisherURL=https://github.com/hoursjl/TYCapture-AI
 AppUpdatesURL=https://github.com/hoursjl/TYCapture-AI/releases
 DefaultDirName={localappdata}\Programs\TYcapture-AI
 UsePreviousAppDir=yes
+; Keep upgrades in Chinese even after an English installation.
+UsePreviousLanguage=no
 DisableDirPage=auto
 DefaultGroupName=TYcapture-AI
 DisableProgramGroupPage=yes
@@ -30,7 +32,7 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [Files]
 Source: "..\build\TYcapture-AI-{#AppVersion}.exe"; DestDir: "{app}"; DestName: "TYcapture-AI.exe"; Flags: ignoreversion
