@@ -1,5 +1,7 @@
 #include "camera_control_settings.h"
+#include "preview.h"
 #include <wincrypt.h>
+#include <algorithm>
 #include <cstring>
 #include <new>
 
@@ -43,6 +45,32 @@ HRESULT value_name(const std::wstring& id, std::wstring& name) {
     for (BYTE b : digest) { name.push_back(hex[b >> 4]); name.push_back(hex[b & 15]); }
     return S_OK;
 }
+}
+
+bool valid_manual_control_value(const VideoControl& control, long value) {
+    return control.step > 0 && value >= control.minimum && value <= control.maximum &&
+        (static_cast<long long>(value) - control.minimum) % control.step == 0;
+}
+
+long default_control_mode(const VideoControl& control) {
+    const bool automatic = (control.capabilities & VideoProcAmp_Flags_Auto) != 0;
+    const bool manual = (control.capabilities & VideoProcAmp_Flags_Manual) != 0;
+    if (automatic && (control.startup_auto || !manual)) return VideoProcAmp_Flags_Auto;
+    return manual && valid_manual_control_value(control, control.default_value) ? VideoProcAmp_Flags_Manual : 0;
+}
+
+HRESULT update_camera_control(HKEY key, const std::wstring& device_id, const SavedCameraControl& control) {
+    SavedCameraControls controls;
+    const HRESULT hr = load_camera_controls(key, device_id, controls);
+    if (FAILED(hr)) return hr;
+    try {
+        const auto existing = std::find_if(controls.begin(), controls.end(), [&](const SavedCameraControl& item) {
+            return item.kind == control.kind && item.property == control.property;
+        });
+        if (existing == controls.end()) controls.push_back(control);
+        else *existing = control;
+        return save_camera_controls(key, device_id, controls);
+    } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
 }
 
 HRESULT save_camera_controls(HKEY key, const std::wstring& device_id, const SavedCameraControls& controls) {

@@ -8,7 +8,8 @@
 
 namespace tycapture {
 
-enum class AgentCommandKind { Status, Fault, Devices, Device, Start, Stop, Formats, CurrentFormat, SetFormat, Frame, GetControl, SetControl, ListControls, Split, Target, Tracks };
+// ResetControl is internal to the camera settings dialog.
+enum class AgentCommandKind { Status, Fault, Devices, Device, Start, Stop, Formats, CurrentFormat, SetFormat, Frame, GetControl, SetControl, ListControls, Split, ResetControl, Target, Tracks };
 enum class ControlKind { VideoProcAmp, Camera };
 
 struct ControlDefinition { std::string_view name; long id; ControlKind kind; };

@@ -396,6 +396,7 @@ HRESULT Preview::start(const std::wstring& device_id, HWND parent) {
     hr = activate_source(source, device_id, parent);
     control_restore_failed_ = false;
     control_memory_status_ = S_OK;
+    if (SUCCEEDED(hr) && !control_memory_path_.empty()) read_startup_control_modes();
     if (SUCCEEDED(hr) && control_memory_enabled_) {
         control_memory_status_ = restore_remembered_controls();
         control_restore_failed_ = FAILED(control_memory_status_);
@@ -732,6 +733,32 @@ void Preview::stop() {
     running_ = false;
 }
 
+void Preview::read_startup_control_modes() {
+    // DirectShow supplies the current mode and supported modes; sample before replaying saved settings.
+    startup_auto_camera_ = startup_auto_video_ = 0;
+    for (const auto& definition : agent_control_definitions()) {
+        const bool camera = definition.kind == ControlKind::Camera;
+        VideoControl control{};
+        const HRESULT hr = camera ? get_camera_control(definition.id, control) : get_video_control(definition.id, control);
+        if (SUCCEEDED(hr) && control.flags == VideoProcAmp_Flags_Auto) {
+            auto& modes = camera ? startup_auto_camera_ : startup_auto_video_;
+            modes |= 1UL << definition.id;
+        }
+    }
+}
+
+HRESULT Preview::remember_camera_control(ControlKind kind, long property, long value, long flags) {
+    if (!running_) return VFW_E_NOT_CONNECTED;
+    if (control_memory_path_.empty()) return E_UNEXPECTED;
+    HKEY key = nullptr;
+    const LSTATUS error = RegCreateKeyExW(HKEY_CURRENT_USER, control_memory_path_.c_str(), 0, nullptr, 0,
+        KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &key, nullptr);
+    if (error != ERROR_SUCCESS) return HRESULT_FROM_WIN32(error);
+    const HRESULT hr = update_camera_control(key, device_id_, {kind, property, value, flags});
+    RegCloseKey(key);
+    return hr;
+}
+
 HRESULT Preview::save_remembered_controls() {
     try {
         SavedCameraControls saved;
@@ -742,8 +769,7 @@ HRESULT Preview::save_remembered_controls() {
             if (FAILED(hr) && hr != E_NOINTERFACE && hr != E_NOTIMPL && hr != E_INVALIDARG && hr != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) return hr;
             if (SUCCEEDED(hr)) {
                 const bool valid_mode = (control.flags == VideoProcAmp_Flags_Auto || control.flags == VideoProcAmp_Flags_Manual) && (control.capabilities & control.flags);
-                const bool valid_manual = control.flags != VideoProcAmp_Flags_Manual || (control.step > 0 && control.value >= control.minimum && control.value <= control.maximum &&
-                    (static_cast<long long>(control.value) - control.minimum) % control.step == 0);
+                const bool valid_manual = control.flags != VideoProcAmp_Flags_Manual || valid_manual_control_value(control, control.value);
                 if (valid_mode && valid_manual) saved.push_back({def.kind, def.id, control.value, control.flags});
                 else skipped = true;
             }
@@ -1038,7 +1064,10 @@ HRESULT Preview::get_video_control(long property, VideoControl& result) const {
     hr = controls->GetRange(property, &value.minimum, &value.maximum, &value.step,
                             &value.default_value, &value.capabilities);
     if (SUCCEEDED(hr)) hr = controls->Get(property, &value.value, &value.flags);
-    if (SUCCEEDED(hr)) result = value;
+    if (SUCCEEDED(hr)) {
+        value.startup_auto = property >= 0 && property <= VideoProcAmp_Gain && (startup_auto_video_ & (1UL << property)) != 0;
+        result = value;
+    }
     return hr;
 }
 
@@ -1058,7 +1087,10 @@ HRESULT Preview::get_camera_control(long property, VideoControl& result) const {
     hr = controls->GetRange(property, &value.minimum, &value.maximum, &value.step,
                             &value.default_value, &value.capabilities);
     if (SUCCEEDED(hr)) hr = controls->Get(property, &value.value, &value.flags);
-    if (SUCCEEDED(hr)) result = value;
+    if (SUCCEEDED(hr)) {
+        value.startup_auto = property >= 0 && property <= CameraControl_Focus && (startup_auto_camera_ & (1UL << property)) != 0;
+        result = value;
+    }
     return hr;
 }
 

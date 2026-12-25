@@ -17,6 +17,7 @@
 #include "startup_options.h"
 #include "capture_folder.h"
 #include "display_catalog.h"
+#include "test_card_window.h"
 #include "view_settings.h"
 #include "video_layout.h"
 #include "split_capture.h"
@@ -40,6 +41,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <dbt.h>
 #include <shobjidl.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -132,6 +134,7 @@ constexpr UINT kFocusTrackStart = 272;
 constexpr UINT kFocusTrackStop = 273;
 constexpr UINT kPreviewTone = 274;
 constexpr UINT kCheckForUpdate = 275;
+constexpr UINT kTestCard = 276;
 constexpr UINT kHelpAbout = 244;
 constexpr UINT kRememberControls = 246;
 constexpr UINT kSnapshotTimestamp = 247;
@@ -1100,6 +1103,7 @@ HRESULT set_user_control_memory(bool enabled) {
 }
 
 HRESULT load_user_control_memory() {
+    preview.configure_control_memory(L"Software\\TYcapture-AI", false);
     HKEY key = nullptr;
     const LSTATUS open = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\TYcapture-AI", 0, KEY_QUERY_VALUE, &key);
     if (open == ERROR_FILE_NOT_FOUND) return S_FALSE;
@@ -2456,6 +2460,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             AppendMenuW(view_menu, MF_POPUP, reinterpret_cast<UINT_PTR>(renderer_menu), L"Renderer compatibility");
             AppendMenuW(view_menu, MF_STRING, kImageControls, L"Image controls...");
             AppendMenuW(view_menu, MF_STRING, kPreviewTone, L"预览明暗...");
+            AppendMenuW(view_menu, MF_STRING, kTestCard, L"LED test card...");
             AppendMenuW(view_menu, MF_STRING, kRememberControls, L"Remember camera controls");
             AppendMenuW(view_menu, MF_STRING, kViewTopmost, L"Always on top");
             AppendMenuW(view_menu, MF_STRING, kRestorePreviewSize, L"Restore preview size");
@@ -3506,6 +3511,9 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             } else show_zoom_status(false, preview.preview_zoom_percent());
             break;
         }
+        case kTestCard:
+            if (FAILED(tycapture::show_test_card_settings(hwnd))) SetWindowTextW(status, L"The test card settings could not be opened.");
+            break;
         case kPreviewTone:
         case kProperties:
         case kImageControls: {
@@ -3906,7 +3914,14 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         sync_focus_target(hwnd);
         agent_pipe.tick(preview,display,split_preview_active ? &split_capture : nullptr,&focus_target,tracking_controller.get(),auto_tracking_controller.get());
         return 0;
+    case WM_DISPLAYCHANGE:
+        tycapture::refresh_test_card_displays();
+        break;
+    case WM_DEVICECHANGE:
+        if (wp == DBT_DEVNODES_CHANGED) tycapture::refresh_test_card_displays();
+        break;
     case WM_DESTROY:
+        tycapture::close_test_card();
         KillTimer(hwnd, kUpdateTimer);
         update_task.reset();
         ready_update.reset();

@@ -19,6 +19,7 @@ struct AgentResponse {
     std::wstring device_id;
     std::uint64_t session_id = 0;
     VideoControl control{};
+    HRESULT control_save_status = S_OK;
     std::vector<AgentControlResult> controls;
     std::vector<StreamFormat> formats;
     StreamFormat stream_format{};

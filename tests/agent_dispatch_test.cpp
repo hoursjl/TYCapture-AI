@@ -24,6 +24,12 @@ int main() {
         assert(tycapture::execute_agent_command(preview, command, response) == VFW_E_NOT_CONNECTED);
         assert(tycapture::parse_agent_command("START QGRldmljZQ==", command));
         assert(tycapture::execute_agent_command(preview, command, response) == E_INVALIDARG);
+        command = {};
+        command.kind = tycapture::AgentCommandKind::ResetControl;
+        assert(tycapture::execute_agent_command(preview, command, response) == E_INVALIDARG);
+        command.expected_session = 42;
+        assert(tycapture::execute_agent_command(preview, command, response) == VFW_E_NOT_CONNECTED);
+        assert(!tycapture::parse_agent_command("CONTROL RESET 42 exposure", command));
         assert(tycapture::parse_agent_command("DEVICE", command));
         assert(tycapture::execute_agent_command(preview, command, response) == VFW_E_NOT_CONNECTED);
         assert(tycapture::parse_agent_command("FORMAT CURRENT CAPTURE", command));

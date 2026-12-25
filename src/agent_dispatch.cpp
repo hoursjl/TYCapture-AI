@@ -1,4 +1,5 @@
 #include "agent_dispatch.h"
+#include "camera_control_settings.h"
 #include "identity_codec.h"
 #include <new>
 
@@ -15,7 +16,11 @@ HRESULT execute_agent_command(Preview& preview, const AgentCommand& command, Age
         if (!preview.running()) return VFW_E_NOT_CONNECTED;
         return preview.session_id() == command.expected_session ? S_OK : HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
     };
-    if (command.kind == AgentCommandKind::GetControl || command.kind == AgentCommandKind::SetControl || command.kind == AgentCommandKind::ListControls || command.kind == AgentCommandKind::Frame) {
+    const bool reset_control = command.kind == AgentCommandKind::ResetControl;
+    const bool check_control_session = command.kind == AgentCommandKind::GetControl || command.kind == AgentCommandKind::SetControl ||
+        reset_control || command.kind == AgentCommandKind::ListControls || command.kind == AgentCommandKind::Frame;
+    if (reset_control && !command.expected_session) return E_INVALIDARG;
+    if (check_control_session) {
         const HRESULT check = check_session();
         if (FAILED(check)) return check;
     }
@@ -92,22 +97,32 @@ HRESULT execute_agent_command(Preview& preview, const AgentCommand& command, Age
             }
         } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
         break;
-    case AgentCommandKind::SetControl: {
+    case AgentCommandKind::SetControl:
+    case AgentCommandKind::ResetControl: {
         VideoControl current{};
         hr = command.control_kind == ControlKind::Camera ? preview.get_camera_control(command.property, current)
             : preview.get_video_control(command.property, current);
         if (FAILED(hr)) break;
         hr = check_session();
         if (FAILED(hr)) break;
-        if ((command.flags != VideoProcAmp_Flags_Manual && command.flags != VideoProcAmp_Flags_Auto) ||
-            (current.capabilities & command.flags) == 0) return E_INVALIDARG;
-        if (command.flags == VideoProcAmp_Flags_Manual &&
-            (command.value < current.minimum || command.value > current.maximum || current.step <= 0 ||
-             (static_cast<long long>(command.value) - current.minimum) % current.step != 0)) return E_INVALIDARG;
-        hr = command.control_kind == ControlKind::Camera ? preview.set_camera_control(command.property, command.value, command.flags)
-            : preview.set_video_control(command.property, command.value, command.flags);
+        const long value = reset_control ? current.default_value : command.value;
+        const long flags = reset_control ? default_control_mode(current) : command.flags;
+        if ((flags != VideoProcAmp_Flags_Manual && flags != VideoProcAmp_Flags_Auto) ||
+            (current.capabilities & flags) == 0) return E_INVALIDARG;
+        if (flags == VideoProcAmp_Flags_Manual && !valid_manual_control_value(current, value)) return E_INVALIDARG;
+        hr = command.control_kind == ControlKind::Camera ? preview.set_camera_control(command.property, value, flags)
+            : preview.set_video_control(command.property, value, flags);
         if (SUCCEEDED(hr)) hr = command.control_kind == ControlKind::Camera ? preview.get_camera_control(command.property, result.control)
             : preview.get_video_control(command.property, result.control);
+        if (reset_control && SUCCEEDED(hr)) {
+            hr = check_session();
+            if (FAILED(hr)) break;
+            if (result.control.flags != flags || (flags == VideoProcAmp_Flags_Manual && result.control.value != value)) {
+                hr = E_FAIL;
+                break;
+            }
+            result.control_save_status = preview.remember_camera_control(command.control_kind, command.property, value, flags);
+        }
         break;
     }
     case AgentCommandKind::Split:
@@ -142,7 +157,7 @@ HRESULT execute_agent_command(Preview& preview, const AgentCommand& command, Age
     }
     default: return E_INVALIDARG;
     }
-    if (SUCCEEDED(hr) && (command.kind == AgentCommandKind::GetControl || command.kind == AgentCommandKind::SetControl || command.kind == AgentCommandKind::ListControls || command.kind == AgentCommandKind::Frame)) hr = check_session();
+    if (SUCCEEDED(hr) && check_control_session) hr = check_session();
     if (SUCCEEDED(hr)) response = std::move(result);
     return hr;
 }

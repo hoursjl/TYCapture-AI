@@ -1,5 +1,6 @@
 ﻿#include "image_controls.h"
 #include "agent_dispatch.h"
+#include "camera_control_settings.h"
 #include "ui_localization.h"
 #include "resource.h"
 #include <commctrl.h>
@@ -91,6 +92,7 @@ void refresh(HWND dialog, Context& context) {
     if (FAILED(hr)) {
         EnableWindow(GetDlgItem(dialog, IDC_IMAGE_SLIDER), FALSE);
         EnableWindow(GetDlgItem(dialog, IDC_IMAGE_AUTO), FALSE);
+        EnableWindow(GetDlgItem(dialog, IDC_IMAGE_RESET), FALSE);
         SetDlgItemTextW(dialog, IDC_IMAGE_VALUE, L"");
         wchar_t message[100]{};
         if (hr == VFW_E_NOT_CONNECTED) wcscpy_s(message, L"当前没有可调节的单路摄像头。");
@@ -100,6 +102,7 @@ void refresh(HWND dialog, Context& context) {
     }
     context.control = response.control;
     const auto& control = context.control;
+    EnableWindow(GetDlgItem(dialog, IDC_IMAGE_RESET), default_control_mode(control) != 0);
     const long long span = static_cast<long long>(control.maximum) - control.minimum;
     const long long steps = control.step > 0 && span >= 0 ? span / control.step : -1;
     const bool valid_range = steps >= 0 && steps <= (std::numeric_limits<int>::max)() &&
@@ -117,14 +120,17 @@ void refresh(HWND dialog, Context& context) {
     SetDlgItemTextW(dialog, IDC_IMAGE_STATUS, valid_range ? L"" : L"手动范围不可用");
 }
 
-void apply(HWND dialog, Context& context, long value, long flags) {
+void apply(HWND dialog, Context& context, long value, long flags, AgentCommandKind kind = AgentCommandKind::SetControl) {
     AgentResponse response{};
-    const HRESULT hr = command(context, dialog, AgentCommandKind::SetControl, value, flags, response);
+    const HRESULT hr = command(context, dialog, kind, value, flags, response);
     refresh(dialog, context);
     if (FAILED(hr)) {
         wchar_t message[100]{};
         swprintf_s(message, L"设置被拒绝（0x%08lX）", static_cast<unsigned long>(hr));
         SetDlgItemTextW(dialog, IDC_IMAGE_STATUS, localize_ui_text(message));
+    } else if (FAILED(response.control_save_status)) {
+        MessageBoxW(dialog, localize_ui_text(L"The camera default was applied but could not be saved."),
+                    localize_ui_text(L"Restore default"), MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -134,6 +140,7 @@ INT_PTR CALLBACK dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
         context = reinterpret_cast<Context*>(lp);
         SetWindowLongPtrW(dialog, DWLP_USER, lp);
         initialize_tone(dialog, context->tone.tone);
+        SetDlgItemTextW(dialog, IDC_IMAGE_RESET, localize_ui_text(L"Restore default"));
         for (const auto& property : properties) SendDlgItemMessageW(dialog, IDC_IMAGE_PROPERTY, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(localize_ui_text(property.name)));
         SendDlgItemMessageW(dialog, IDC_IMAGE_PROPERTY, CB_SETCURSEL, 0, 0);
         EnableWindow(GetDlgItem(dialog, IDC_IMAGE_PROPERTY), context->preview != nullptr);
@@ -173,6 +180,10 @@ INT_PTR CALLBACK dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
         }
         if (LOWORD(wp) == IDC_IMAGE_PROPERTY && HIWORD(wp) == CBN_SELCHANGE) { context->dragging = false; refresh(dialog, *context); return TRUE; }
         if (LOWORD(wp) == IDC_IMAGE_REFRESH) { refresh(dialog, *context); return TRUE; }
+        if (LOWORD(wp) == IDC_IMAGE_RESET && HIWORD(wp) == BN_CLICKED && context->available) {
+            apply(dialog, *context, 0, 0, AgentCommandKind::ResetControl);
+            return TRUE;
+        }
         if (LOWORD(wp) == IDC_IMAGE_AUTO && context->available) {
             apply(dialog, *context, context->control.value, IsDlgButtonChecked(dialog, IDC_IMAGE_AUTO) == BST_CHECKED ? VideoProcAmp_Flags_Auto : VideoProcAmp_Flags_Manual);
             return TRUE;
