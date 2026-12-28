@@ -1,5 +1,4 @@
 #include "preview.h"
-#include "camera_control_settings.h"
 #include "agent_dispatch.h"
 #include "video_layout.h"
 #include "wmv_profile.h"
@@ -396,8 +395,7 @@ HRESULT Preview::start(const std::wstring& device_id, HWND parent) {
     hr = activate_source(source, device_id, parent);
     control_restore_failed_ = false;
     control_memory_status_ = S_OK;
-    if (SUCCEEDED(hr) && !control_memory_path_.empty()) read_startup_control_modes();
-    if (SUCCEEDED(hr) && control_memory_enabled_) {
+    if (SUCCEEDED(hr) && !control_memory_path_.empty()) {
         control_memory_status_ = restore_remembered_controls();
         control_restore_failed_ = FAILED(control_memory_status_);
     }
@@ -435,7 +433,7 @@ HRESULT Preview::activate_source(ComPtr<IBaseFilter> source, const std::wstring&
         if (SUCCEEDED(sample_hr)) sample_hr = graph_->AddFilter(grabber_filter.Get(), L"Frame sampler");
         if (SUCCEEDED(sample_hr)) sample_hr = builder->RenderStream(&PIN_CATEGORY_PREVIEW, &MEDIATYPE_Video, source.Get(), grabber_filter.Get(), windowless_renderer_.filter());
         if (FAILED(sample_hr)) {
-            if (windowless_requested_) { stop(); return sample_hr; }
+            if (windowless_requested_) { stop(true); return sample_hr; }
             // Rebuild the graph because a failed render may leave partial connections.
             if (grabber_) grabber_->SetCallback(nullptr, 1);
             grabber_.Reset();
@@ -488,7 +486,7 @@ HRESULT Preview::activate_source(ComPtr<IBaseFilter> source, const std::wstring&
     if (SUCCEEDED(hr) && debug_registration_) hr = graph_registration_.register_graph(graph_.Get());
     if (SUCCEEDED(hr)) hr = control_->Run();
     if (SUCCEEDED(hr) && windowless_requested_ && picture_overlay()) hr = windowless_renderer_.set_picture_overlay(picture_overlay(), picture_opacity_, false);
-    if (FAILED(hr)) { stop(); return hr; }
+    if (FAILED(hr)) { stop(true); return hr; }
     source_ = source;
     device_id_ = device_id;
     monitor_audio_id_ = monitor_id;
@@ -698,9 +696,15 @@ void Preview::set_preserve_aspect(bool enabled) {
     if (parent_ && GetClientRect(parent_, &bounds)) resize(bounds.right, bounds.bottom);
 }
 
-void Preview::stop() {
+void Preview::stop() { stop(false); }
+
+void Preview::stop(bool keep_control_overrides) {
     software_presentation_ = false;
-    if (running_ && control_memory_enabled_ && !control_restore_failed_) control_memory_status_ = save_remembered_controls();
+    const bool save_live_controls = control_memory_enabled_ && !control_restore_failed_;
+    if (running_ && (save_live_controls || !control_save_overrides_.entries().empty())) {
+        control_memory_status_ = save_remembered_controls(save_live_controls);
+    }
+    if (!keep_control_overrides) control_save_overrides_.clear();
     graph_registration_.reset();
     if (control_) control_->Stop();
     finish_hevc_recording();
@@ -733,54 +737,58 @@ void Preview::stop() {
     running_ = false;
 }
 
-void Preview::read_startup_control_modes() {
-    // DirectShow supplies the current mode and supported modes; sample before replaying saved settings.
-    startup_auto_camera_ = startup_auto_video_ = 0;
-    for (const auto& definition : agent_control_definitions()) {
-        const bool camera = definition.kind == ControlKind::Camera;
-        VideoControl control{};
-        const HRESULT hr = camera ? get_camera_control(definition.id, control) : get_video_control(definition.id, control);
-        if (SUCCEEDED(hr) && control.flags == VideoProcAmp_Flags_Auto) {
-            auto& modes = camera ? startup_auto_camera_ : startup_auto_video_;
-            modes |= 1UL << definition.id;
-        }
-    }
+HRESULT Preview::remember_camera_control(ControlKind kind, long property, long value, long flags) {
+    try { return remember_camera_controls({{kind, property, value, flags}}); }
+    catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
 }
 
-HRESULT Preview::remember_camera_control(ControlKind kind, long property, long value, long flags) {
+HRESULT Preview::remember_camera_controls(const SavedCameraControls& controls) {
+    const HRESULT hr = write_remembered_controls(controls);
+    if (SUCCEEDED(hr)) {
+        for (const auto& item : controls) control_save_overrides_.erase(item.kind, item.property);
+    }
+    return hr;
+}
+
+HRESULT Preview::write_remembered_controls(const SavedCameraControls& controls) {
     if (!running_) return VFW_E_NOT_CONNECTED;
     if (control_memory_path_.empty()) return E_UNEXPECTED;
     HKEY key = nullptr;
     const LSTATUS error = RegCreateKeyExW(HKEY_CURRENT_USER, control_memory_path_.c_str(), 0, nullptr, 0,
         KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &key, nullptr);
     if (error != ERROR_SUCCESS) return HRESULT_FROM_WIN32(error);
-    const HRESULT hr = update_camera_control(key, device_id_, {kind, property, value, flags});
+    const HRESULT hr = update_camera_controls(key, device_id_, controls);
     RegCloseKey(key);
     return hr;
 }
 
-HRESULT Preview::save_remembered_controls() {
+HRESULT Preview::save_remembered_controls(bool include_live_controls) {
     try {
-        SavedCameraControls saved;
+        SavedCameraControls saved = control_save_overrides_.entries();
+        HRESULT read_error = S_OK;
         bool skipped = false;
-        for (const auto& def : agent_control_definitions()) {
-            VideoControl control{};
-            HRESULT hr = def.kind == ControlKind::Camera ? get_camera_control(def.id, control) : get_video_control(def.id, control);
-            if (FAILED(hr) && hr != E_NOINTERFACE && hr != E_NOTIMPL && hr != E_INVALIDARG && hr != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) return hr;
-            if (SUCCEEDED(hr)) {
-                const bool valid_mode = (control.flags == VideoProcAmp_Flags_Auto || control.flags == VideoProcAmp_Flags_Manual) && (control.capabilities & control.flags);
-                const bool valid_manual = control.flags != VideoProcAmp_Flags_Manual || valid_manual_control_value(control, control.value);
-                if (valid_mode && valid_manual) saved.push_back({def.kind, def.id, control.value, control.flags});
-                else skipped = true;
+        if (include_live_controls) {
+            for (const auto& def : agent_control_definitions()) {
+                if (control_save_overrides_.find(def.kind, def.id)) continue;
+                VideoControl control{};
+                const HRESULT hr = def.kind == ControlKind::Camera ? get_camera_control(def.id, control) : get_video_control(def.id, control);
+                if (SUCCEEDED(hr)) {
+                    if (valid_camera_control_setting(control, control.value, control.flags)) {
+                        saved.push_back({def.kind, def.id, control.value, control.flags});
+                    } else skipped = true;
+                } else if (hr != E_NOINTERFACE && hr != E_NOTIMPL && hr != E_INVALIDARG && hr != HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+                    // A failed driver read must not discard the pre-adjustment settings.
+                    saved.resize(control_save_overrides_.entries().size());
+                    read_error = hr;
+                    break;
+                }
             }
         }
-        if (saved.empty()) return S_FALSE;
-        HKEY key = nullptr;
-        const LSTATUS error = RegCreateKeyExW(HKEY_CURRENT_USER, control_memory_path_.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
-        if (error != ERROR_SUCCESS) return HRESULT_FROM_WIN32(error);
-        const HRESULT hr = save_camera_controls(key, device_id_, saved);
-        RegCloseKey(key);
-        return SUCCEEDED(hr) && skipped ? S_FALSE : hr;
+        if (saved.empty()) return FAILED(read_error) ? read_error : S_FALSE;
+        const HRESULT hr = write_remembered_controls(saved);
+        if (FAILED(hr)) return hr;
+        if (FAILED(read_error)) return read_error;
+        return skipped ? S_FALSE : hr;
     } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
 }
 
@@ -796,6 +804,7 @@ HRESULT Preview::restore_remembered_controls() {
     HRESULT first_error = S_OK;
     const auto session = session_id_;
     for (const auto& item : saved) {
+        if (!control_memory_enabled_ && !item.auto_tune) continue;
         AgentCommand command{};
         command.kind = AgentCommandKind::SetControl;
         command.expected_session = session;
@@ -825,12 +834,12 @@ HRESULT Preview::set_audio_monitor(const std::wstring& id, std::uint64_t expecte
     const HWND parent = parent_;
     ComPtr<IBaseFilter> source = source_;
     editing_stream_ = true;
-    stop();
+    stop(true);
     const HRESULT hr = activate_source(source, device, parent, id);
     if (FAILED(hr)) {
-        stop();
+        stop(true);
         if (FAILED(activate_source(source, device, parent, old_monitor)) && !old_monitor.empty()) {
-            stop();
+            stop(true);
             activate_source(source, device, parent);
         }
     }
@@ -971,9 +980,9 @@ HRESULT Preview::start_recording(const std::wstring& path, const std::wstring& a
     audio_source.Reset();
     audio_compressor.Reset();
     compressor.Reset();
-    stop();
+    stop(true);
     if (FAILED(activate_source(previous_source, previous_device, previous_parent, previous_monitor)) && !previous_monitor.empty()) {
-        stop();
+        stop(true);
         activate_source(previous_source, previous_device, previous_parent);
     }
     return hr;
@@ -989,10 +998,10 @@ HRESULT Preview::stop_recording() {
     const HRESULT stopped = control_->Stop();
     const HRESULT still_restored = SUCCEEDED(stopped) && still_branch_ && still_branch_->event_mode() ? still_branch_->restore_external() : S_OK;
     const HRESULT finished = finish_hevc_recording();
-    stop();
+    stop(true);
     HRESULT restarted = activate_source(previous_source, previous_device, previous_parent, previous_monitor);
     if (FAILED(restarted) && !previous_monitor.empty()) {
-        stop();
+        stop(true);
         activate_source(previous_source, previous_device, previous_parent);
     }
     const HRESULT capture_error = FAILED(stopped) ? stopped : FAILED(finished) ? finished : still_restored;
@@ -1064,10 +1073,7 @@ HRESULT Preview::get_video_control(long property, VideoControl& result) const {
     hr = controls->GetRange(property, &value.minimum, &value.maximum, &value.step,
                             &value.default_value, &value.capabilities);
     if (SUCCEEDED(hr)) hr = controls->Get(property, &value.value, &value.flags);
-    if (SUCCEEDED(hr)) {
-        value.startup_auto = property >= 0 && property <= VideoProcAmp_Gain && (startup_auto_video_ & (1UL << property)) != 0;
-        result = value;
-    }
+    if (SUCCEEDED(hr)) result = value;
     return hr;
 }
 
@@ -1087,10 +1093,7 @@ HRESULT Preview::get_camera_control(long property, VideoControl& result) const {
     hr = controls->GetRange(property, &value.minimum, &value.maximum, &value.step,
                             &value.default_value, &value.capabilities);
     if (SUCCEEDED(hr)) hr = controls->Get(property, &value.value, &value.flags);
-    if (SUCCEEDED(hr)) {
-        value.startup_auto = property >= 0 && property <= CameraControl_Focus && (startup_auto_camera_ & (1UL << property)) != 0;
-        result = value;
-    }
+    if (SUCCEEDED(hr)) result = value;
     return hr;
 }
 
@@ -1316,16 +1319,16 @@ HRESULT Preview::set_stream_format(const GUID& category, int index, std::uint64_
     if (!running_ || control_.Get() != control.Get()) return VFW_E_NOT_CONNECTED;
     if (FAILED(hr)) return hr;
     control.Reset();
-    stop();
+    stop(true);
     hr = config->SetFormat(requested.value);
     if (SUCCEEDED(hr)) hr = activate_source(source, saved_device, saved_parent, saved_monitor);
     if (FAILED(hr)) {
         // The source must be disconnected before restoring its original type.
-        stop();
+        stop(true);
         HRESULT restored = config->SetFormat(original.value);
         if (SUCCEEDED(restored)) restored = activate_source(source, saved_device, saved_parent, saved_monitor);
         if (FAILED(restored) && !saved_monitor.empty()) {
-            stop();
+            stop(true);
             restored = activate_source(source, saved_device, saved_parent);
         }
         if (FAILED(restored)) stop();

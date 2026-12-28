@@ -115,9 +115,9 @@ HRESULT Preview::start_hevc_recording(const std::wstring& path, IBaseFilter* aud
 
     // Release graph references before restoring the previous preview.
     builder.Reset(); video_filter.Reset(); video_sink.Reset(); audio_filter.Reset(); audio_sink.Reset();
-    stop();
+    stop(true);
     if (FAILED(activate_source(previous_source, previous_device, previous_parent, previous_monitor)) && !previous_monitor.empty()) {
-        stop();
+        stop(true);
         activate_source(previous_source, previous_device, previous_parent);
     }
     return hr;

@@ -6,6 +6,41 @@
 
 用户可在窗口中选择设备并启动预览，也可由 Agent 枚举设备后启动。Agent 启动时窗口中的设备选择会同步更新。
 
+## LED 区域测量与摄像头自动调整
+
+```text
+METRICS <session>
+AUTOTUNE <session>
+AUTOTUNE UNDO <session>
+```
+
+三个命令均要求非零的采集会话号。单路取 `STATUS` 的 session，分屏取 `SPLIT` 的 session，使用已框选区域和该区域对应的摄像头。除撤销外，要求预览运行且 ROI 有效。读取 LF 结束的首行，再读取 `length=N` 指定的 N 字节 UTF-8 JSON 并发送 `ACK\n`。
+
+| 命令 | 响应首行 | 行为 |
+| --- | --- | --- |
+| METRICS | `OK METRICS length=N` | 只读，测量最新有效 ROI 帧。调整进行中也可查询，此时读数可能反映正在尝试的设置。 |
+| AUTOTUNE | `OK AUTOTUNE length=N` | 独占调整，命名管道的等待周期为 30 秒。可在属性窗口或“视图 → 取消自动调整”取消。客户端断开会取消尚在运行的请求。 |
+| AUTOTUNE UNDO | `OK AUTOTUNE_UNDO length=N` | 恢复本次预览会话最近一次实际应用的调整前参数及模式，并同步保存。成功返回 `{"restored":true}`。 |
+
+`METRICS` 的 `mode` 为 `testcard` 或 `generic`。`classification` 按 `white/red/green/blue/black` 返回平滑后的 `mean_bgr`、稳定像素覆盖比例 `coverage` 和匹配状态 `matched`。无可用样本的类别为 JSON null。以 ROI 中心 90% 为范围，用 5×5 局部均值抑制亮点和暗缝的影响，并剔除颜色类别间的一像素边缘。黑类按亮度分布确定，白类按相对亮度和三通道均衡度确定，彩色按占优通道确定。五类稳定像素分别占至少 3% 且相对关系成立时使用测试卡模式，可使用五色条或五色色块图。
+
+- 测试卡模式用 `bands` 返回各色读数。调整时在首帧的分类位置上测量未经平滑的 BGR 像素。
+- 通用模式用 `overall` 返回整区读数。调整期间保留白平衡和自动／手动模式。
+- 读数含 `mean_bgr`、`peak_bgr`（各通道 P99）、`clipped_bgr`（各通道 ≥250 的比例）、`peak`（像素最亮通道 P99）、`peak999`、`clipped`（任一通道削顶）、`clipped_white`（三通道同时削顶）、`mean_luma`、`luma01`、`luma99`、`dynamic_range`、`modulation`（`(亮度 P90+1)/(亮度 P10+1)`）、`local_contrast`（通用模式相邻像素亮度差 P95）、`bright_saturation`（通用模式最亮 20% 像素的平均饱和度）、`purity`（红绿蓝类主通道占比）及 `white_balance`（最小／最大通道 P99）。亮度单位为 8 位码值。削顶率、饱和度、颜色纯度和白平衡比在 0–1 之间。
+- `AUTOTUNE` 返回 `mode`、`before_score`、`after_score`、`before`、`after`（两者结构同 METRICS）、`original`、`final`（按属性名返回 `{value,automatic}` 或 null）、`improved`、`writes`、`skipped`、`save_hresult` 和 `hints`。提示标识有 `no_ambient_reference`、`changing_content_use_static_image_or_testcard`、`green_band_blue_cast`、`clipping_at_minimum_exposure`、`original_settings_retained`、`settings_save_failed`。未找到更优设置时返回成功，`improved=false` 且保留原参数。驱动已应用而保存失败时，从 `save_hresult` 和 `hints` 获取详情。
+
+| 错误 | 含义 |
+| --- | --- |
+| `0x80070057` | 命令格式错误。 |
+| `0x80040209` / `0x80040227` | 未运行预览 / 预览已暂停。 |
+| `0x8007051A` | 会话、来源或 ROI 几何已改变。 |
+| `0x80070490` | 尚未选定区域，或当前预览没有可撤销的调整。 |
+| `0x800700AA` | 正在调整或驱动属性页已打开。 |
+| `0x8000000A` / `0x800700E8` | 当前帧尚未就绪或无数据。 |
+| `0x800705B4` | 帧过期或调整超时。 |
+| `0x800704C7` | 调整已取消，原设置已恢复。 |
+| `0x8007001D` | 驱动未确认最终参数或恢复结果。 |
+
 ## 0.6.0 自动多目标扩展
 
 在视图或画面右键菜单勾选“自动目标跟踪”，无需先框选ROI。程序持续检测多个目标并跟随；空场景、漏检、目标离开或超过300ms的来源间隙只撤销有效框并继续搜索，返回后自动重新发现。只有明确取消勾选或关闭窗口才结束模式；源、布局、镜像、缩放或会话变化会撤销旧结果并在新域重新发现。

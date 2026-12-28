@@ -1,4 +1,5 @@
 #include "pipe_server.h"
+#include "auto_tune_session.h"
 #include <atomic>
 #include <cassert>
 #include <string>
@@ -38,12 +39,13 @@ void send_ack(HANDLE pipe) {
 }
 
 // One command per connection: send, read the reply line, acknowledge, keep the handle.
-std::string request_status(tycapture::PipeServer& server, tycapture::Preview& preview, HANDLE pipe) {
-    if (!send_request(pipe, "STATUS")) return std::string();
+std::string request_reply(tycapture::PipeServer& server, tycapture::Preview& preview, HANDLE pipe,
+                          const char* request = "STATUS", tycapture::AutoTuneSession* tune = nullptr) {
+    if (!send_request(pipe, request)) return std::string();
     std::string reply;
     DWORD available = 0;
     for (int i = 0; i < 2000 && !available; ++i) {
-        server.tick(preview);
+        server.tick(preview, nullptr, nullptr, nullptr, nullptr, nullptr, tune);
         if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) break;
         if (!available) Sleep(5);
     }
@@ -71,19 +73,19 @@ int main() {
         // The first client keeps its connection open after the reply.
         HANDLE first = connect_pipe(name);
         assert(first != INVALID_HANDLE_VALUE);
-        assert(request_status(server, preview, first) == "OK STATUS running=0");
+        assert(request_reply(server, preview, first) == "OK STATUS running=0");
 
         // A second client is served while the first one is still connected.
         HANDLE second = connect_pipe(name);
         assert(second != INVALID_HANDLE_VALUE);
-        assert(request_status(server, preview, second) == "OK STATUS running=0");
+        assert(request_reply(server, preview, second) == "OK STATUS running=0");
 
         // A client that connects but never sends anything must not block the others.
         HANDLE stalled = connect_pipe(name);
         assert(stalled != INVALID_HANDLE_VALUE);
         HANDLE third = connect_pipe(name);
         assert(third != INVALID_HANDLE_VALUE);
-        assert(request_status(server, preview, third) == "OK STATUS running=0");
+        assert(request_reply(server, preview, third) == "OK STATUS running=0");
 
         // The stalled connection is dropped by the idle timeout and the freed slot
         // accepts a new client again.
@@ -94,13 +96,26 @@ int main() {
         }
         HANDLE fourth = connect_pipe(name);
         assert(fourth != INVALID_HANDLE_VALUE);
-        assert(request_status(server, preview, fourth) == "OK STATUS running=0");
+        assert(request_reply(server, preview, fourth) == "OK STATUS running=0");
 
         CloseHandle(first);
         CloseHandle(second);
         CloseHandle(stalled);
         CloseHandle(third);
         CloseHandle(fourth);
+
+        // Verify wire replies without starting any capture graph.
+        tycapture::SplitCapture split;
+        tycapture::FocusTarget focus;
+        tycapture::AutoTuneSession tune(preview, split, focus);
+        for (const char* command : {"METRICS 1", "AUTOTUNE 1", "AUTOTUNE UNDO 1", "METRICS 0"}) {
+            server.tick(preview);
+            HANDLE client = connect_pipe(name);
+            assert(client != INVALID_HANDLE_VALUE);
+            const auto reply = request_reply(server, preview, client, command, &tune);
+            assert(reply == (std::string(command) == "METRICS 0" ? "ERR 0x80070057" : "ERR 0x80040209"));
+            CloseHandle(client);
+        }
         server.stop();
     }
     CoUninitialize();

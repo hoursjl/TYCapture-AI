@@ -41,6 +41,7 @@ public:
     HRESULT set_mirror(unsigned int slot, bool enabled);
     bool slot_status(unsigned int slot, SplitSlotStatus& status) const;
     bool mirror(unsigned int slot) const { return slot < slots_ && mirrors_[slot]; }
+    Preview* source_preview(unsigned int slot) const { return has_source(slot) ? sources_[slot].get() : nullptr; }
     bool has_source(unsigned int slot) const { return slot < slots_ && sources_[slot] != nullptr; }
     unsigned int slots() const { return slots_; }
     bool running() const { return session_ != 0; }

@@ -1,4 +1,5 @@
 #include "camera_control_settings.h"
+#include "agent_protocol.h"
 #include "preview.h"
 #include <cassert>
 
@@ -8,18 +9,75 @@ void test_default_mode() {
     assert(tycapture::default_control_mode(control) == VideoProcAmp_Flags_Manual);
     control.default_value = -3;
     assert(tycapture::default_control_mode(control) == 0);
-    control.default_value = -4;
+    control.default_value = -12;
+    assert(tycapture::default_control_mode(control) == 0);
     control.capabilities |= VideoProcAmp_Flags_Auto;
-    control.flags = VideoProcAmp_Flags_Auto;
-    assert(tycapture::default_control_mode(control) == VideoProcAmp_Flags_Manual);
-    control.startup_auto = true;
-    control.flags = VideoProcAmp_Flags_Manual;
     assert(tycapture::default_control_mode(control) == VideoProcAmp_Flags_Auto);
-    control.startup_auto = false;
+    control.flags = VideoProcAmp_Flags_Auto;
+    assert(tycapture::default_control_mode(control) == VideoProcAmp_Flags_Auto);
     control.capabilities = VideoProcAmp_Flags_Auto;
     assert(tycapture::default_control_mode(control) == VideoProcAmp_Flags_Auto);
     control.capabilities = 0;
     assert(tycapture::default_control_mode(control) == 0);
+}
+
+void test_tune_persistence(HKEY key, const wchar_t* device_id, bool cancel) {
+    using namespace tycapture;
+    const SavedCameraControl original{ControlKind::Camera, CameraControl_Exposure, -14, CameraControl_Flags_Auto, true};
+    auto live = original;
+    CameraControlSaveOverrides overrides;
+    assert(overrides.keep(original));
+    live.flags = CameraControl_Flags_Manual;
+    if (cancel) {
+        live = original;
+        assert(update_camera_control(key, device_id, live) == S_OK);
+        overrides.erase(live.kind, live.property);
+    } else {
+        // A subsequent trial must keep the first snapshot even if the camera now reports manual mode.
+        assert(!overrides.keep(live));
+    }
+    SavedCameraControls saved = overrides.entries();
+    if (!overrides.find(live.kind, live.property)) saved.push_back(live);
+    assert(update_camera_controls(key, device_id, saved) == S_OK);
+    assert(live.value == -14 && live.flags == (cancel ? CameraControl_Flags_Auto : CameraControl_Flags_Manual));
+    SavedCameraControls loaded;
+    assert(load_camera_controls(key, device_id, loaded) == S_OK);
+    assert(loaded.size() == 1 && loaded.front().value == -14 && loaded.front().flags == CameraControl_Flags_Auto);
+    assert(loaded.front().auto_tune);
+}
+
+void test_reset_and_replay(HKEY key) {
+    using namespace tycapture;
+    constexpr auto device_id = L"reset-and-replay";
+    VideoControl driver{-14, -5, 1, -14, CameraControl_Flags_Auto | CameraControl_Flags_Manual,
+                        -14, CameraControl_Flags_Manual};
+    auto set = [&](long value, long mode) {
+        driver.flags = mode;
+        if (mode == CameraControl_Flags_Manual) driver.value = value;
+        return S_OK;
+    };
+    SavedCameraControl record{ControlKind::Camera, CameraControl_Exposure, driver.value, driver.flags, true};
+    assert(update_camera_control(key, device_id, record) == S_OK);
+    record.flags = default_control_mode(driver);
+    record.value = driver.default_value;
+    assert(apply_camera_control_setting(driver, record.value, record.flags, set) == S_OK);
+    assert(update_camera_control(key, device_id, record) == S_OK);
+    SavedCameraControls loaded;
+    assert(load_camera_controls(key, device_id, loaded) == S_OK);
+    assert(loaded.size() == 1 && loaded.front().flags == CameraControl_Flags_Auto && loaded.front().value == -14);
+
+    // An automatic reading saved by another driver can be outside the current manual range.
+    record.value = -20;
+    assert(update_camera_control(key, device_id, record) == S_OK);
+    assert(load_camera_controls(key, device_id, loaded) == S_OK);
+    const auto& saved = loaded.front();
+    driver.flags = CameraControl_Flags_Manual;
+    driver.value = -8;
+    assert(saved.value == -20 && !valid_manual_control_value(driver, saved.value));
+    assert(apply_camera_control_setting(driver, saved.value, saved.flags, set) == S_OK);
+    assert(driver.flags == CameraControl_Flags_Auto && driver.value == -8);
+    assert(apply_camera_control_setting(driver, saved.value, CameraControl_Flags_Manual, set) == E_INVALIDARG);
+    assert(driver.flags == CameraControl_Flags_Auto && driver.value == -8);
 }
 }
 
@@ -73,6 +131,19 @@ int wmain() {
     assert(FAILED(tycapture::load_camera_controls(key, invalid_id, out)));
     assert(SUCCEEDED(tycapture::update_camera_control(key, L"camera-c", reset)));
     assert(SUCCEEDED(tycapture::load_camera_controls(key, L"camera-c", out)) && out.size() == 1 && out[0].value == 36);
+    assert(!out[0].auto_tune);
+    auto tuned = reset;
+    tuned.auto_tune = true;
+    assert(SUCCEEDED(tycapture::update_camera_controls(key, L"camera-c", {tuned, a[0]})));
+    assert(SUCCEEDED(tycapture::load_camera_controls(key, L"camera-c", out)));
+    assert(out.size() == 2 && out[0].auto_tune && !out[1].auto_tune);
+    assert(SUCCEEDED(tycapture::update_camera_control(key, L"camera-c", auto_reset)));
+    assert(SUCCEEDED(tycapture::load_camera_controls(key, L"camera-c", out)));
+    assert(out[0].auto_tune && out[0].flags == CameraControl_Flags_Auto);
+    test_tune_persistence(key, L"exit-during-adjustment", false);
+    test_tune_persistence(key, L"stop-with-adjustment-applied", false);
+    test_tune_persistence(key, L"stop-after-cancel", true);
+    test_reset_and_replay(key);
     RegCloseKey(key);
     assert(RegDeleteKeyW(HKEY_CURRENT_USER, key_name.c_str()) == ERROR_SUCCESS);
 }

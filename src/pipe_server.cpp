@@ -1,4 +1,5 @@
 #include "pipe_server.h"
+#include "auto_tune_session.h"
 #include "identity_codec.h"
 #include "frame_crop.h"
 #include <sddl.h>
@@ -124,6 +125,8 @@ void PipeServer::note(const char* event, const char* detail) {
 }
 
 void PipeServer::reset(Connection& connection) {
+    if (connection.tune_request && connection.tune_request->status == E_PENDING && tune_) tune_->cancel();
+    connection.tune_request.reset();
     if (connection.pipe != INVALID_HANDLE_VALUE) DisconnectNamedPipe(connection.pipe);
     connection.state = State::Listening;
     connection.request.clear();
@@ -375,10 +378,49 @@ void PipeServer::start_frame(Connection& connection, Preview& preview, SplitCapt
     else { connection.pending_format = command.format; connection.state = State::Processing; }
 } catch(const std::bad_alloc&) { respond_error(connection,E_OUTOFMEMORY); }
 
+void PipeServer::respond_json(Connection& connection, const char* kind, const std::string& json) {
+    connection.image.assign(json.begin(), json.end());
+    connection.header = std::string("OK ")+kind+" length="+std::to_string(json.size())+'\n';
+    connection.offset = 0;
+    connection.pending_frame = {};
+    connection.state = State::Writing;
+}
+
+void PipeServer::respond_tune(Connection& connection, const AgentCommand& command) try {
+    if (!tune_) { respond_error(connection, E_NOTIMPL); return; }
+    if (command.kind == AgentCommandKind::Metrics) {
+        TuneClassification classification;
+        TuneReading reading;
+        const HRESULT hr = tune_->metrics(command.expected_session, classification, reading);
+        if (FAILED(hr)) respond_error(connection, hr);
+        else respond_json(connection, "METRICS", auto_tune_metrics_json(classification, reading));
+    } else if (command.kind == AgentCommandKind::UndoTune) {
+        const HRESULT hr = tune_->undo(command.expected_session);
+        if (FAILED(hr)) respond_error(connection, hr);
+        else respond_json(connection, "AUTOTUNE_UNDO", "{\"restored\":true}");
+    } else {
+        const HRESULT hr = tune_->start(command.expected_session, &connection.tune_request);
+        if (FAILED(hr)) respond_error(connection, hr);
+        else {
+            connection.cycle_deadline = GetTickCount64()+30000;
+            connection.state = State::WaitingTune;
+        }
+    }
+} catch (const std::bad_alloc&) { respond_error(connection, E_OUTOFMEMORY); }
+
 void PipeServer::respond(Connection& connection, Preview& preview, HWND parent, SplitCapture* split) {
     AgentCommand command{};
     AgentResponse response{};
     const bool parsed = parse_agent_command(connection.request, command);
+    if (parsed && (command.kind == AgentCommandKind::Metrics || command.kind == AgentCommandKind::AutoTune || command.kind == AgentCommandKind::UndoTune)) {
+        respond_tune(connection, command);
+        return;
+    }
+    if (parsed && tune_ && tune_->busy() && (command.kind == AgentCommandKind::SetControl || command.kind == AgentCommandKind::Stop ||
+        command.kind == AgentCommandKind::SetFormat || command.kind == AgentCommandKind::Start)) {
+        respond_error(connection, HRESULT_FROM_WIN32(ERROR_BUSY));
+        return;
+    }
     if (split && parsed && command.kind != AgentCommandKind::Frame &&
         command.kind != AgentCommandKind::Status && command.kind != AgentCommandKind::Split && command.kind != AgentCommandKind::Target && command.kind != AgentCommandKind::Tracks) {
         respond_error(connection, VFW_E_WRONG_STATE);
@@ -634,8 +676,9 @@ void PipeServer::synchronize_automatic_domain(Preview& preview, SplitCapture* sp
     }
 }
 
-void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusTarget* target, TrackingController* tracking, AutoTrackingController* automatic) {
+void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusTarget* target, TrackingController* tracking, AutoTrackingController* automatic, AutoTuneSession* tune) {
     target_=target;
+    tune_=tune;
     tracking_=tracking;
     automatic_=automatic;
     synchronize_automatic_domain(preview,split);
@@ -662,7 +705,7 @@ void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusT
         }
         // Both limits are per connection: a stalled client is dropped without
         // affecting the other clients that are still being served.
-        if (now - connection.activity > options_.idle_timeout_ms) {
+        if (connection.state != State::WaitingTune && now - connection.activity > options_.idle_timeout_ms) {
             note("reset", "idle_timeout");
             reset(connection);
             continue;
@@ -670,6 +713,19 @@ void PipeServer::tick(Preview& preview, HWND parent, SplitCapture* split, FocusT
         if (now > connection.cycle_deadline) {
             note("reset", "cycle_timeout");
             reset(connection);
+            continue;
+        }
+        if (connection.state == State::WaitingTune) {
+            DWORD available = 0;
+            if (!PeekNamedPipe(connection.pipe, nullptr, 0, nullptr, &available, nullptr)) { reset(connection); continue; }
+            const auto& ticket = *connection.tune_request;
+            if (ticket.status == E_PENDING) continue;
+            connection.activity = now;
+            try {
+                if (FAILED(ticket.status)) respond_error(connection, ticket.status);
+                else respond_json(connection, "AUTOTUNE", auto_tune_result_json(ticket));
+            } catch (const std::bad_alloc&) { respond_error(connection, E_OUTOFMEMORY); }
+            connection.tune_request.reset();
             continue;
         }
         if (connection.state == State::WaitingFrame) {

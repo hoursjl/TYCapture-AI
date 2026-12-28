@@ -107,11 +107,10 @@ HRESULT execute_agent_command(Preview& preview, const AgentCommand& command, Age
         if (FAILED(hr)) break;
         const long value = reset_control ? current.default_value : command.value;
         const long flags = reset_control ? default_control_mode(current) : command.flags;
-        if ((flags != VideoProcAmp_Flags_Manual && flags != VideoProcAmp_Flags_Auto) ||
-            (current.capabilities & flags) == 0) return E_INVALIDARG;
-        if (flags == VideoProcAmp_Flags_Manual && !valid_manual_control_value(current, value)) return E_INVALIDARG;
-        hr = command.control_kind == ControlKind::Camera ? preview.set_camera_control(command.property, value, flags)
-            : preview.set_video_control(command.property, value, flags);
+        hr = apply_camera_control_setting(current, value, flags, [&](long setting, long mode) {
+            return command.control_kind == ControlKind::Camera ? preview.set_camera_control(command.property, setting, mode)
+                : preview.set_video_control(command.property, setting, mode);
+        });
         if (SUCCEEDED(hr)) hr = command.control_kind == ControlKind::Camera ? preview.get_camera_control(command.property, result.control)
             : preview.get_video_control(command.property, result.control);
         if (reset_control && SUCCEEDED(hr)) {
@@ -125,6 +124,9 @@ HRESULT execute_agent_command(Preview& preview, const AgentCommand& command, Age
         }
         break;
     }
+    case AgentCommandKind::Metrics:
+    case AgentCommandKind::AutoTune:
+    case AgentCommandKind::UndoTune:
     case AgentCommandKind::Split:
         return E_NOTIMPL;
     case AgentCommandKind::Frame: {

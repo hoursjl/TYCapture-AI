@@ -31,6 +31,7 @@ HRESULT SplitCapture::start(const std::vector<std::wstring>& device_ids, unsigne
             hosts_[i] = CreateWindowW(L"STATIC", L"", WS_CHILD, 0, 0, 1, 1, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
             if (!hosts_[i]) { hr = HRESULT_FROM_WIN32(GetLastError()); if (SUCCEEDED(hr)) hr = E_FAIL; break; }
             sources_[i] = std::make_unique<Preview>();
+            sources_[i]->configure_control_memory(L"Software\\TYcapture-AI", false);
             hr = sources_[i]->start(device_ids[i], hosts_[i]);
             if (FAILED(hr)) break;
         }

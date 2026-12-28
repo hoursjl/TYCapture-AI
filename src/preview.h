@@ -16,13 +16,12 @@
 #include "audio_input.h"
 #include "avi_master.h"
 #include "still_branch.h"
+#include "camera_control_settings.h"
 #include "windowless_renderer.h"
 
 namespace tycapture {
 
 inline constexpr wchar_t kVideoSourceAudioId[] = L"TYcapture-AI:video-source-audio";
-
-enum class ControlKind;
 
 struct VideoControl {
     long minimum = 0;
@@ -32,7 +31,6 @@ struct VideoControl {
     long capabilities = 0;
     long value = 0;
     long flags = 0;
-    bool startup_auto = false;
 };
 
 // Identity and timing belong to the original source, not the composite clock.
@@ -124,6 +122,8 @@ public:
     HRESULT get_video_control(long property, VideoControl& result) const;
     HRESULT set_video_control(long property, long value, long flags);
     HRESULT get_camera_control(long property, VideoControl& result) const;
+    CameraControlSaveOverrides& control_save_overrides() { return control_save_overrides_; }
+    HRESULT remember_camera_controls(const SavedCameraControls& controls);
     HRESULT remember_camera_control(ControlKind kind, long property, long value, long flags);
     HRESULT set_camera_control(long property, long value, long flags);
     HRESULT get_device_flip(long& capabilities, long& mode) const;
@@ -164,8 +164,9 @@ public:
     const std::wstring& device_id() const { return device_id_; }
     std::uint64_t session_id() const { return session_id_; }
 private:
-    void read_startup_control_modes();
-    HRESULT save_remembered_controls();
+    void stop(bool keep_control_overrides);
+    HRESULT write_remembered_controls(const SavedCameraControls& controls);
+    HRESULT save_remembered_controls(bool include_live_controls);
     HRESULT restore_remembered_controls();
     HRESULT activate_source(Microsoft::WRL::ComPtr<IBaseFilter> source, const std::wstring& device_id, HWND parent, const std::wstring& monitor_id = {});
     HRESULT get_stream_config(const GUID& category, IAMStreamConfig** result) const;
@@ -179,8 +180,7 @@ private:
     GraphRegistration graph_registration_;
     bool debug_registration_ = false;
     std::wstring control_memory_path_;
-    unsigned long startup_auto_camera_ = 0;
-    unsigned long startup_auto_video_ = 0;
+    CameraControlSaveOverrides control_save_overrides_;
     bool control_memory_enabled_ = false;
     bool control_restore_failed_ = false;
     HRESULT control_memory_status_ = S_OK;

@@ -14,6 +14,9 @@
 
 namespace tycapture {
 
+class AutoTuneSession;
+struct AutoTuneRequest;
+
 // Named pipe endpoint for agent clients. Several clients may stay connected at the
 // same time and every connection is bounded by its own idle and cycle deadlines, so a
 // stalled client can never block the others.
@@ -31,11 +34,11 @@ public:
     PipeServer& operator=(const PipeServer&) = delete;
     HRESULT start(const std::wstring& name);
     void tick(Preview& preview, HWND parent = nullptr, SplitCapture* split = nullptr, FocusTarget* target = nullptr,
-              TrackingController* tracking = nullptr, AutoTrackingController* automatic = nullptr);
+              TrackingController* tracking = nullptr, AutoTrackingController* automatic = nullptr, AutoTuneSession* tune = nullptr);
     void stop();
     unsigned int capacity() const { return options_.max_connections; }
 private:
-    enum class State { Listening, Reading, WaitingFrame, Processing, Writing, AwaitingAck };
+    enum class State { Listening, Reading, WaitingFrame, WaitingTune, Processing, Writing, AwaitingAck };
     struct Connection {
         explicit Connection(AgentFrameWorker::Encode encode) : worker(std::move(encode)) {}
         HANDLE pipe = INVALID_HANDLE_VALUE;
@@ -56,9 +59,12 @@ private:
         bool encoding_target = false;
         std::uint64_t frame_deadline = 0;
         AgentFrameWorker worker;
+        std::shared_ptr<AutoTuneRequest> tune_request;
     };
     void reset(Connection& connection);
     void respond(Connection& connection, Preview& preview, HWND parent, SplitCapture* split);
+    void respond_tune(Connection& connection, const AgentCommand& command);
+    void respond_json(Connection& connection, const char* kind, const std::string& json);
     void respond_error(Connection& connection, HRESULT hr);
     void finish_frame(Connection& connection, Preview& preview, AgentFrameResult result);
     void finish_split_frame(Connection& connection, SplitCapture& split, AgentFrameResult result);
@@ -71,6 +77,7 @@ private:
     void note(const char* event, const char* detail);
     Options options_;
     AgentFrameWorker::Encode encode_;
+    AutoTuneSession* tune_ = nullptr;
     FocusTarget* target_ = nullptr;
     TrackingController* tracking_ = nullptr;
     AutoTrackingController* automatic_ = nullptr;

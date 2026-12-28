@@ -1,4 +1,5 @@
 ﻿#include "image_controls.h"
+#include "auto_tune_session.h"
 #include "agent_dispatch.h"
 #include "camera_control_settings.h"
 #include "ui_localization.h"
@@ -34,6 +35,9 @@ struct Context {
     Preview* preview;
     std::uint64_t session;
     ToneDialog tone;
+    AutoTuneSession& tune;
+    std::wstring tune_status, tune_report, tune_error;
+    bool tune_was_busy = false;
     VideoControl control{};
     bool available = false;
     bool dragging = false;
@@ -134,6 +138,54 @@ void apply(HWND dialog, Context& context, long value, long flags, AgentCommandKi
     }
 }
 
+void tune_feedback(HWND dialog, Context& context) {
+    auto& tune = context.tune;
+    const auto busy = tune.busy();
+    const auto text = localize_ui_text;
+    if (busy != context.tune_was_busy) {
+        for (const auto id : {IDC_IMAGE_PROPERTY, IDC_IMAGE_REFRESH, IDC_IMAGE_DRIVER_PROPERTIES, IDC_IMAGE_SLIDER,
+                              IDC_IMAGE_AUTO, IDC_IMAGE_RESET, IDC_PREVIEW_GAMMA, IDC_PREVIEW_WHITE, IDC_PREVIEW_TONE_RESET}) {
+            EnableWindow(GetDlgItem(dialog, id), !busy && (context.preview || id == IDC_PREVIEW_GAMMA ||
+                id == IDC_PREVIEW_WHITE || id == IDC_PREVIEW_TONE_RESET));
+        }
+        if (!busy) refresh(dialog, context);
+    }
+    context.tune_was_busy = busy;
+    const auto ready = tune.ready(tune.session_id());
+    EnableWindow(GetDlgItem(dialog, IDC_TUNE_START), !busy && SUCCEEDED(ready));
+    EnableWindow(GetDlgItem(dialog, IDC_TUNE_UNDO), tune.can_undo());
+    EnableWindow(GetDlgItem(dialog, IDC_TUNE_CANCEL), busy);
+    std::wstring status;
+    std::wstring report;
+    if (busy) {
+        const auto& result = tune.live_result();
+        const bool generic = result.classification.mode == TuneMode::Generic;
+        status = text(generic ? L"Generic mode" : L"Test card mode");
+        status += L"  ·  ";
+        status += tune.stage() == TuneStage::Manual && generic ? text(L"Testing manual exposure") : auto_tune_progress(tune.stage());
+        if (tune.stage() != TuneStage::Baseline) {
+            wchar_t value[24]{};
+            swprintf_s(value, L"  %.2f", result.after_score);
+            status += value;
+        }
+        if (generic) status += std::wstring(L"\r\n")+text(L"Use the test card for more accurate color calibration.");
+    } else {
+        if (!context.tune_error.empty()) status = context.tune_error;
+        else if (ready == VFW_E_NOT_CONNECTED || ready == VFW_E_WRONG_STATE) status = text(L"Start or resume preview first.");
+        else if (FAILED(ready)) status = text(L"Select an LED region first.");
+        else if (const auto* last = tune.last_result()) status = text(SUCCEEDED(last->status) ? L"Auto tune complete" : L"See auto tune details");
+        if (const auto* last = tune.last_result()) report = auto_tune_result_text(*last);
+    }
+    if (context.tune_status != status) {
+        context.tune_status = std::move(status);
+        SetDlgItemTextW(dialog, IDC_TUNE_STATUS, context.tune_status.c_str());
+    }
+    if (context.tune_report != report) {
+        context.tune_report = std::move(report);
+        SetDlgItemTextW(dialog, IDC_TUNE_REPORT, context.tune_report.c_str());
+    }
+}
+
 INT_PTR CALLBACK dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
     auto* context = reinterpret_cast<Context*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (message == WM_INITDIALOG) {
@@ -147,10 +199,44 @@ INT_PTR CALLBACK dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
         EnableWindow(GetDlgItem(dialog, IDC_IMAGE_REFRESH), context->preview != nullptr);
         EnableWindow(GetDlgItem(dialog, IDC_IMAGE_DRIVER_PROPERTIES), context->preview != nullptr);
         refresh(dialog, *context);
+        SetDlgItemTextW(dialog, IDC_TUNE_START, localize_ui_text(L"Auto tune"));
+        SetDlgItemTextW(dialog, IDC_TUNE_UNDO, localize_ui_text(L"Undo auto tune"));
+        SetDlgItemTextW(dialog, IDC_TUNE_CANCEL, localize_ui_text(L"Cancel"));
+        SetDlgItemTextW(dialog, IDC_TUNE_MONITOR, localize_ui_text(L"Monitor ambient light"));
+        CheckDlgButton(dialog, IDC_TUNE_MONITOR, context->tune.monitor() ? BST_CHECKED : BST_UNCHECKED);
+        tune_feedback(dialog, *context);
+        SetTimer(dialog, 2, 120, nullptr);
         if (context->preview) SetTimer(dialog, 1, 1000, nullptr);
         return TRUE;
     }
     if (!context) return FALSE;
+    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
+        context->tune.cancel();
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (message == WM_TIMER && wp == 2) { tune_feedback(dialog, *context); return TRUE; }
+    if (message == WM_COMMAND) {
+        const auto id = LOWORD(wp);
+        const auto session = context->tune.session_id();
+        if (id == IDC_TUNE_START || id == IDC_TUNE_UNDO) {
+            const HRESULT hr = id == IDC_TUNE_START ? context->tune.start(session) : context->tune.undo(session);
+            context->tune_error.clear();
+            if (FAILED(hr)) {
+                wchar_t code[24]{};
+                swprintf_s(code, L" (0x%08lX)", static_cast<unsigned long>(hr));
+                context->tune_error = std::wstring(localize_ui_text(L"Auto tune operation failed"))+code;
+            } else if (id == IDC_TUNE_UNDO) context->tune_error = localize_ui_text(L"Original settings restored.");
+            tune_feedback(dialog, *context);
+            return TRUE;
+        }
+        if (id == IDC_TUNE_CANCEL) { context->tune.cancel(); tune_feedback(dialog, *context); return TRUE; }
+        if (id == IDC_TUNE_MONITOR) {
+            context->tune.set_monitor(IsDlgButtonChecked(dialog, id) == BST_CHECKED);
+            return TRUE;
+        }
+    }
+    if (context->tune.busy() && (message == WM_COMMAND || message == WM_HSCROLL || message == WM_TIMER)) return TRUE;
     if (handle_tone(dialog, context->tone, message, wp, lp)) return TRUE;
     if (message == WM_TIMER && wp == 1) { if (!context->dragging) refresh(dialog, *context); return TRUE; }
     if (message == WM_HSCROLL && reinterpret_cast<HWND>(lp) == GetDlgItem(dialog, IDC_IMAGE_SLIDER) && context->available) {
@@ -168,7 +254,9 @@ INT_PTR CALLBACK dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
         if (LOWORD(wp) == IDC_IMAGE_DRIVER_PROPERTIES && context->preview) {
             // Pause polling while the driver's native modal pages are open.
             KillTimer(dialog, 1);
+            context->tune.set_driver_dialog(true);
             const HRESULT hr = context->preview->show_device_properties(dialog);
+            context->tune.set_driver_dialog(false);
             refresh(dialog, *context);
             if (FAILED(hr)) {
                 wchar_t error[96];
@@ -188,9 +276,7 @@ INT_PTR CALLBACK dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
             apply(dialog, *context, context->control.value, IsDlgButtonChecked(dialog, IDC_IMAGE_AUTO) == BST_CHECKED ? VideoProcAmp_Flags_Auto : VideoProcAmp_Flags_Manual);
             return TRUE;
         }
-        if (LOWORD(wp) == IDCANCEL) { EndDialog(dialog, IDCANCEL); return TRUE; }
     }
-    if (message == WM_CLOSE) { EndDialog(dialog, IDCANCEL); return TRUE; }
     return FALSE;
 }
 
@@ -211,10 +297,10 @@ INT_PTR CALLBACK tone_dialog_proc(HWND dialog, UINT message, WPARAM wp, LPARAM l
 }
 }
 
-HRESULT show_image_controls(HWND owner, Preview* preview, PreviewTone tone, PreviewToneChanged changed) {
+HRESULT show_image_controls(HWND owner, Preview* preview, PreviewTone tone, PreviewToneChanged changed, AutoTuneSession& tune) {
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_BAR_CLASSES};
     if (!InitCommonControlsEx(&controls)) return E_FAIL;
-    Context context{preview, preview ? preview->session_id() : 0, {owner, tone, changed}};
+    Context context{preview, preview ? preview->session_id() : 0, {owner, tone, changed}, tune, {}, {}, {}};
     if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_IMAGE_CONTROLS), owner, dialog_proc, reinterpret_cast<LPARAM>(&context)) != -1) return S_OK;
     const DWORD error = GetLastError();
     return error ? HRESULT_FROM_WIN32(error) : E_FAIL;

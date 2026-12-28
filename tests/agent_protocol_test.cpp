@@ -3,6 +3,16 @@
 
 int main() {
     tycapture::AgentCommand command{};
+    assert(tycapture::parse_agent_command("METRICS 41", command));
+    assert(command.kind == tycapture::AgentCommandKind::Metrics && command.expected_session == 41);
+    assert(tycapture::parse_agent_command("AUTOTUNE 42", command));
+    assert(command.kind == tycapture::AgentCommandKind::AutoTune && command.expected_session == 42);
+    assert(tycapture::parse_agent_command("AUTOTUNE UNDO 43", command));
+    assert(command.kind == tycapture::AgentCommandKind::UndoTune && command.expected_session == 43);
+    for (const char* invalid : {"METRICS", "METRICS 0", "METRICS 1 2", "AUTOTUNE", "AUTOTUNE -1", "AUTOTUNE 1 UNDO",
+        "AUTOTUNE UNDO", "AUTOTUNE UNDO 0", "AUTOTUNE UNDO 18446744073709551616", "AUTOTUNE UNDO 1 2"}) {
+        assert(!tycapture::parse_agent_command(invalid, command));
+    }
     // Versioned target frames must require a session and target revision.
     assert(tycapture::parse_agent_command("TARGET GET 42", command));
     assert(tycapture::parse_agent_command("FRAME TARGET PNG 2000 42 7", command));

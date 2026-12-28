@@ -11,6 +11,7 @@
 #include "paused_render.h"
 #include "crosshair.h"
 #include "image_controls.h"
+#include "auto_tune_session.h"
 #include "recording_progress.h"
 #include "recording_settings.h"
 #include "recording_target.h"
@@ -135,6 +136,8 @@ constexpr UINT kFocusTrackStop = 273;
 constexpr UINT kPreviewTone = 274;
 constexpr UINT kCheckForUpdate = 275;
 constexpr UINT kTestCard = 276;
+constexpr UINT kCancelAutoTune = 277;
+constexpr UINT kToggleAutoTune = 278;
 constexpr UINT kHelpAbout = 244;
 constexpr UINT kRememberControls = 246;
 constexpr UINT kSnapshotTimestamp = 247;
@@ -280,6 +283,7 @@ std::unique_ptr<tycapture::FocusCandidateWorker> candidate_worker;
 std::wstring candidate_previous_status, candidate_progress_text;
 tycapture::FocusTargetSnapshot focus_selection_base;
 tycapture::SplitCapture split_capture;
+tycapture::AutoTuneSession auto_tune(preview, split_capture, focus_target);
 tycapture::SplitHevcRecording split_recorder;
 tycapture::SplitAudioCapture split_audio_capture;
 tycapture::VideoFrame split_frame;
@@ -319,6 +323,32 @@ void cancel_focus_candidates(HWND hwnd);
 void sync_focus_target(HWND hwnd);
 bool focus_pointer_message(HWND hwnd, const MSG& message);
 
+void show_auto_tune_error(HRESULT hr) {
+    if (hr == VFW_E_NOT_CONNECTED || hr == VFW_E_WRONG_STATE) {
+        SetWindowTextW(status, L"Start or resume preview first.");
+    } else if (hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+        SetWindowTextW(status, L"Select a focus target first.");
+    } else {
+        wchar_t message[128]{};
+        swprintf_s(message, tycapture::localize_ui_text(L"Auto tune operation failed (0x%08lX)"), static_cast<unsigned long>(hr));
+        SetWindowTextW(status, message);
+    }
+}
+
+std::wstring auto_tune_status_summary(const tycapture::AutoTuneRequest& request) {
+    if (FAILED(request.status)) return tycapture::auto_tune_result_text(request);
+    const auto text = tycapture::localize_ui_text;
+    const auto& result = request.result;
+    const bool generic = result.classification.mode == tycapture::TuneMode::Generic;
+    wchar_t summary[256]{};
+    swprintf_s(summary, text(L"Auto tune complete (%ls)  Score %.2f → %.2f. Uncheck Auto tune to restore the original settings."),
+        text(generic ? L"Generic mode" : L"Test card mode"), result.before_score, result.after_score);
+    std::wstring message(summary);
+    if (FAILED(request.save_status)) message += std::wstring(L" ") + text(L"Camera settings could not be saved.");
+    if (generic) message += std::wstring(L" ") + text(L"Use the test card for more accurate color calibration.");
+    return message;
+}
+
 void load_preview_tone() {
     DWORD packed = 0, size = sizeof(packed);
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\TYcapture-AI", L"PreviewTone", RRF_RT_REG_DWORD,
@@ -346,6 +376,7 @@ LSTATUS save_preview_tone() {
 void stop_split_preview(HWND hwnd) {
     (void)hwnd;
     if (!split_preview_active) return;
+    auto_tune.cancel();
     cancel_focus_tracking("source_stopped");
     if (split_recording) { split_audio_capture.stop(); split_recorder.stop(); split_recording = false; }
     split_capture.stop();
@@ -356,7 +387,7 @@ void stop_split_preview(HWND hwnd) {
 }
 
 bool preview_reconfiguration_busy() {
-    return preview.recording() || split_recording || record_starting || record_stopping || monitor_transition ||
+    return auto_tune.busy() || preview.recording() || split_recording || record_starting || record_stopping || monitor_transition ||
         timed_running || still_pending || still_encoding || external_listening || external_encoding ||
         snapshot_worker.busy();
 }
@@ -2459,6 +2490,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             AppendMenuW(renderer_menu, MF_STRING, kWindowlessPreview, L"VMR9 windowless preview");
             AppendMenuW(view_menu, MF_POPUP, reinterpret_cast<UINT_PTR>(renderer_menu), L"Renderer compatibility");
             AppendMenuW(view_menu, MF_STRING, kImageControls, L"Image controls...");
+            AppendMenuW(view_menu, MF_STRING | MF_GRAYED, kCancelAutoTune, L"Cancel auto tune");
             AppendMenuW(view_menu, MF_STRING, kPreviewTone, L"预览明暗...");
             AppendMenuW(view_menu, MF_STRING, kTestCard, L"LED test card...");
             AppendMenuW(view_menu, MF_STRING, kRememberControls, L"Remember camera controls");
@@ -2857,8 +2889,40 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                     if (startup_options.close) { application_exit_code = 1; PostMessageW(hwnd, WM_CLOSE, 0, 0); }
                 }
             }
+            auto_tune.tick();
+            static std::wstring last_tune_status;
+            static std::uint64_t reported_tune = 0;
+            const auto* tune_result = auto_tune.last_result();
+            std::wstring tune_status;
+            const auto text = tycapture::localize_ui_text;
+            if (auto_tune.busy()) {
+                const auto& result = auto_tune.live_result();
+                const bool generic = result.classification.mode == tycapture::TuneMode::Generic;
+                tune_status = text(generic ? L"Generic mode" : L"Test card mode");
+                tune_status += L"  ·  ";
+                tune_status += auto_tune.stage() == tycapture::TuneStage::Manual && generic ? text(L"Testing manual exposure") :
+                    tycapture::auto_tune_progress(auto_tune.stage());
+                if (auto_tune.stage() != tycapture::TuneStage::Baseline) {
+                    wchar_t value[24]{};
+                    swprintf_s(value, L"  %.2f", result.after_score);
+                    tune_status += value;
+                }
+            } else if (tune_result && tune_result->status != E_PENDING && reported_tune != tune_result->sequence) {
+                reported_tune = tune_result->sequence;
+                SetWindowTextW(status, auto_tune_status_summary(*tune_result).c_str());
+                last_tune_status.clear();
+            } else if (auto_tune.ambient_changed()) tune_status = text(L"Ambient light changed. Run auto tune again.");
+            if (last_tune_status != tune_status) {
+                if (!tune_status.empty()) SetWindowTextW(status, tune_status.c_str());
+                else {
+                    wchar_t current[256]{};
+                    GetWindowTextW(status, current, static_cast<int>(std::size(current)));
+                    if (last_tune_status == current) SetWindowTextW(status, current_capture_session() ? text(L"Preview running") : text(L"Preview stopped"));
+                }
+                last_tune_status = std::move(tune_status);
+            }
             const bool was_running = preview.running();
-            agent_pipe.tick(preview, display, split_preview_active ? &split_capture : nullptr, &focus_target, tracking_controller.get(),auto_tracking_controller.get());
+            agent_pipe.tick(preview, display, split_preview_active ? &split_capture : nullptr, &focus_target, tracking_controller.get(),auto_tracking_controller.get(), &auto_tune);
             sync_focus_target(hwnd);
             if (timed_running && current_capture_session() != timed_session) {
                 stop_timed_snapshots(hwnd);
@@ -3054,23 +3118,39 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         finish_minimal_pointer(hwnd);
         const POINT screen{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         HMENU popup = CreatePopupMenu();
+        if (!popup) return 0;
+        const auto tune_session = auto_tune.session_id();
+        const bool tune_busy = auto_tune.busy();
+        const bool tune_checked = tune_busy || auto_tune.applied();
+        const HRESULT tune_ready = tune_checked ? S_OK : auto_tune.ready(tune_session);
+        const UINT preview_state = tune_busy ? MF_GRAYED : MF_ENABLED;
         if (minimal_mode) {
-            AppendMenuW(popup, MF_STRING, kViewMinimal, L"Exit minimal mode\tEsc");
-            AppendMenuW(popup, MF_STRING | (preview.preserve_aspect() ? MF_CHECKED : MF_UNCHECKED), kViewAspect, L"保持比例");
+            AppendMenuW(popup, MF_STRING | preview_state, kViewMinimal, L"Exit minimal mode\tEsc");
+            AppendMenuW(popup, MF_STRING | preview_state | (preview.preserve_aspect() ? MF_CHECKED : MF_UNCHECKED), kViewAspect, L"保持比例");
         }
         AppendMenuW(popup, MF_STRING | (always_on_top ? MF_CHECKED : MF_UNCHECKED), kViewTopmost, L"Always on top");
         AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(popup, MF_STRING, kViewPause, L"Pause preview\tSpace");
+        AppendMenuW(popup, MF_STRING | preview_state, kViewPause, L"Pause preview\tSpace");
         AppendMenuW(popup, MF_STRING, preview.recording() || split_recording ? kEndRecord : kRecord,
                     preview.recording() || split_recording ? L"End recording" : L"Record...");
         AppendMenuW(popup, MF_STRING, kSnapshot, L"Snapshot");
-        AppendMenuW(popup, MF_STRING, kFocusCandidates, L"查找焦点候选\tCtrl+Shift+R");
-        AppendMenuW(popup, MF_STRING, kFocusSelect, L"框选焦点目标\tCtrl+R");
-        AppendMenuW(popup, MF_STRING | (focus_target.snapshot().active || tracking_live() || tracking_requested ? MF_ENABLED : MF_GRAYED), kFocusClear, L"清除焦点目标");
-        AppendMenuW(popup,MF_STRING | (automatic_tracking_enabled() ? MF_CHECKED : MF_UNCHECKED),kFocusTrackStart,L"自动目标跟踪");
-        if (!minimal_mode) AppendMenuW(popup, MF_STRING, kViewMinimal, L"Minimal mode (video only)");
-        TrackPopupMenu(popup, TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd, nullptr);
+        AppendMenuW(popup, MF_STRING | preview_state, kFocusCandidates, L"查找焦点候选\tCtrl+Shift+R");
+        AppendMenuW(popup, MF_STRING | preview_state, kFocusSelect, L"框选焦点目标\tCtrl+R");
+        const bool can_clear_focus = !tune_busy && (focus_target.snapshot().active || tracking_live() || tracking_requested);
+        AppendMenuW(popup, MF_STRING | (can_clear_focus ? MF_ENABLED : MF_GRAYED), kFocusClear, L"清除焦点目标");
+        AppendMenuW(popup, MF_STRING | (tune_checked ? MF_CHECKED : MF_UNCHECKED) |
+            (SUCCEEDED(tune_ready) ? MF_ENABLED : MF_GRAYED), kToggleAutoTune, L"Auto tune");
+        AppendMenuW(popup, MF_STRING | preview_state | (automatic_tracking_enabled() ? MF_CHECKED : MF_UNCHECKED), kFocusTrackStart, L"自动目标跟踪");
+        if (!minimal_mode) AppendMenuW(popup, MF_STRING | preview_state, kViewMinimal, L"Minimal mode (video only)");
+        if (FAILED(tune_ready)) show_auto_tune_error(tune_ready);
+        const UINT command = TrackPopupMenu(popup, TPM_RIGHTBUTTON | TPM_RETURNCMD, screen.x, screen.y, 0, hwnd, nullptr);
         DestroyMenu(popup);
+        // Preserve the displayed action if tuning settles while the popup is open.
+        if (command == kToggleAutoTune && auto_tune.session_id() != tune_session) {
+            show_auto_tune_error(VFW_E_NOT_CONNECTED);
+            return 0;
+        }
+        if (command) SendMessageW(hwnd, WM_COMMAND, command, command == kToggleAutoTune && tune_checked);
         return 0;
     }
     case WM_SIZE: {
@@ -3099,6 +3179,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             EnableMenuItem(view_menu,kFocusClear,MF_BYCOMMAND | (focus_target.snapshot().active || tracking_live() || tracking_requested ? MF_ENABLED : MF_GRAYED));
             CheckMenuItem(view_menu,kFocusTrackStart,MF_BYCOMMAND | (automatic_tracking_enabled() ? MF_CHECKED : MF_UNCHECKED));
             const bool switch_allowed = !preview_reconfiguration_busy();
+            EnableMenuItem(view_menu, kCancelAutoTune, MF_BYCOMMAND | (auto_tune.busy() ? MF_ENABLED : MF_GRAYED));
             EnableMenuItem(view_menu, kPreview, MF_BYCOMMAND | (switch_allowed && !devices.empty() ? MF_ENABLED : MF_GRAYED));
             EnableMenuItem(view_menu, kSplitPreview2, MF_BYCOMMAND | (switch_allowed && devices.size() >= 2 ? MF_ENABLED : MF_GRAYED));
             EnableMenuItem(view_menu, kSplitPreview4, MF_BYCOMMAND | (switch_allowed && devices.size() >= 4 ? MF_ENABLED : MF_GRAYED));
@@ -3175,6 +3256,18 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_COMMAND:
+        if (LOWORD(wp) == kCancelAutoTune) { auto_tune.cancel(); return 0; }
+        if (auto_tune.busy()) {
+            switch (LOWORD(wp)) {
+            case kPreview: case kRefresh: case kDeviceList: case kViewPause: case kSplitPreview2: case kSplitPreview4:
+            case kSplitSetup: case kWindowlessPreview: case kDeviceMirror: case kDeviceFlip: case kAudioMonitor:
+            case kViewAspect: case kFocusCandidates: case kFocusSelect: case kFocusClear: case kFocusTrackStart: case kViewMinimal:
+                if (LOWORD(wp) == kDeviceList) SendMessageW(list, CB_SETCURSEL, active_device, 0);
+                SetWindowTextW(status, L"Auto tune is running. Cancel it before changing the camera.");
+                return 0;
+            case kStop: auto_tune.cancel(); break;
+            }
+        }
         finish_preview_pan();
         switch (LOWORD(wp)) {
         case kPreview: case kStop: case kRefresh: case kProperties: case kDeviceList:
@@ -3394,6 +3487,33 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             }
             break;
         }
+        case kToggleAutoTune: {
+            const auto session = auto_tune.session_id();
+            if (!lp) {
+                const HRESULT hr = auto_tune.start(session);
+                if (FAILED(hr)) show_auto_tune_error(hr);
+                break;
+            }
+            tycapture::AutoTuneUndoSummary summary;
+            const HRESULT hr = auto_tune.undo(session, &summary);
+            const auto text = tycapture::localize_ui_text;
+            if (SUCCEEDED(hr)) {
+                SetWindowTextW(status, L"Original settings restored.");
+            } else if (summary.failed) {
+                wchar_t restore_status[128]{};
+                swprintf_s(restore_status, text(L"Original settings: %u restored, %u failed"), summary.restored, summary.failed);
+                std::wstring feedback(restore_status);
+                if (FAILED(summary.save_status)) feedback += std::wstring(L" ") + text(L"Camera settings could not be saved.");
+                SetWindowTextW(status, feedback.c_str());
+            } else if (FAILED(summary.save_status)) {
+                SetWindowTextW(status, L"Original settings restored but could not be saved.");
+            } else {
+                wchar_t restore_status[128]{};
+                swprintf_s(restore_status, text(L"Could not restore original settings (0x%08lX)"), static_cast<unsigned long>(hr));
+                SetWindowTextW(status, restore_status);
+            }
+            break;
+        }
         case kFocusCandidates: {
             const HRESULT hr=begin_focus_candidates(hwnd);
             if (FAILED(hr)) {
@@ -3519,7 +3639,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         case kImageControls: {
             const auto previous = preview_tone;
             const HRESULT hr = LOWORD(wp) == kPreviewTone ? tycapture::show_preview_tone(hwnd, preview_tone, change_preview_tone) :
-                tycapture::show_image_controls(hwnd, preview.running() ? &preview : nullptr, preview_tone, change_preview_tone);
+                tycapture::show_image_controls(hwnd, preview.running() ? &preview : nullptr, preview_tone, change_preview_tone, auto_tune);
             if (FAILED(hr)) SetWindowTextW(status, L"无法打开设备属性或预览明暗设置");
             else if ((previous.gamma != preview_tone.gamma || previous.white != preview_tone.white) && save_preview_tone() != ERROR_SUCCESS)
                 SetWindowTextW(status, L"无法保存预览明暗设置");
@@ -3912,7 +4032,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         return 0;
     case tycapture::kAgentFrameReadyMessage:
         sync_focus_target(hwnd);
-        agent_pipe.tick(preview,display,split_preview_active ? &split_capture : nullptr,&focus_target,tracking_controller.get(),auto_tracking_controller.get());
+        agent_pipe.tick(preview,display,split_preview_active ? &split_capture : nullptr,&focus_target,tracking_controller.get(),auto_tracking_controller.get(), &auto_tune);
         return 0;
     case WM_DISPLAYCHANGE:
         tycapture::refresh_test_card_displays();
@@ -3921,6 +4041,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (wp == DBT_DEVNODES_CHANGED) tycapture::refresh_test_card_displays();
         break;
     case WM_DESTROY:
+        auto_tune.cancel();
         tycapture::close_test_card();
         KillTimer(hwnd, kUpdateTimer);
         update_task.reset();

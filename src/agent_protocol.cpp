@@ -48,7 +48,13 @@ bool parse_agent_command(std::string_view input, AgentCommand& result) {
         if (input.empty()) return false;
     }
     AgentCommand parsed{};
-    if (count == 2 && fields[0] == "TRACKS" && fields[1] == "GET") {
+    if (count == 2 && (fields[0] == "METRICS" || fields[0] == "AUTOTUNE")) {
+        parsed.kind = fields[0] == "METRICS" ? AgentCommandKind::Metrics : AgentCommandKind::AutoTune;
+        if (!number(fields[1], parsed.expected_session) || !parsed.expected_session) return false;
+    } else if (count == 3 && fields[0] == "AUTOTUNE" && fields[1] == "UNDO") {
+        parsed.kind = AgentCommandKind::UndoTune;
+        if (!number(fields[2], parsed.expected_session) || !parsed.expected_session) return false;
+    } else if (count == 2 && fields[0] == "TRACKS" && fields[1] == "GET") {
         parsed.kind = AgentCommandKind::Tracks;
     } else if ((count == 6 || count == 9) && fields[0] == "FRAME" && fields[1] == "TRACK") {
         parsed.kind = AgentCommandKind::Frame;
