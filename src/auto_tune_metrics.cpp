@@ -133,6 +133,122 @@ std::uint8_t classify_pixel(const std::uint8_t* pixel, int black_limit, int refe
     return static_cast<std::uint8_t>(3-channel);
 }
 
+const std::uint8_t* at(TunePixels p, int x, int y) {
+    return p.data + static_cast<std::size_t>(y)*p.stride + 3ULL*x;
+}
+
+int led_luma(const std::uint8_t* p) { return (19*p[0] + 183*p[1] + 54*p[2] + 128) >> 8; }
+
+// The calibrated 5-by-3 card is recognized by independent interior patches. A tight
+// full-screen selection is required; the margins and tilted corners are never scored.
+std::shared_ptr<const LedScreenLayout> detect_led_screen(TunePixels pixels, TuneRegion roi) {
+    if (roi.width < 250 || roi.height < 140) return {};
+    const auto x = [&](int n) { return roi.x + n*roi.width/1000; };
+    const auto y = [&](int n) { return roi.y + n*roi.height/1000; };
+    const auto box = [&](int left, int top, int right, int bottom) {
+        return TuneRegion{x(left), y(top), x(right)-x(left), y(bottom)-y(top)};
+    };
+    auto layout = std::make_shared<LedScreenLayout>();
+    layout->region = roi;
+    layout->white = box(426, 218, 567, 501);
+    layout->green = box(411, 66, 552, 137);
+    layout->black = box(636, 204, 741, 466);
+    const auto means = [&](TuneRegion area) {
+        std::array<double, 3> m{};
+        unsigned count = 0;
+        for (int py = area.y; py < area.y+area.height; py += 2) for (int px = area.x; px < area.x+area.width; px += 2) {
+            const auto* p = at(pixels, px, py);
+            for (int c = 0; c < 3; ++c) m[c] += p[c];
+            ++count;
+        }
+        for (auto& value : m) value /= count;
+        return m;
+    };
+    const auto white = means(layout->white), green = means(layout->green), black = means(layout->black);
+    const auto red = means(box(257, 254, 350, 402)), blue = means(box(813, 230, 904, 373));
+    if (*std::min_element(white.begin(), white.end()) < 105 || white[1] < black[1]+55 ||
+        green[1] < green[2]+14 || green[1]+8 < green[0] ||
+        red[2] < (std::max)(red[0], red[1])+18 || blue[0] < (std::max)(blue[1], blue[2])+18) return {};
+    const auto w = layout->white;
+    const int radius = (std::max)(2, roi.width/250);
+    const int spacing = radius+2;
+    for (int py = w.y+spacing; py < w.y+w.height-spacing; py += spacing) {
+        for (int px = w.x+spacing; px < w.x+w.width-spacing; px += spacing) {
+            int hx = px, hy = py, lx = px, ly = py;
+            for (int dy = -radius; dy <= radius; ++dy) for (int dx = -radius; dx <= radius; ++dx) {
+                const int value = led_luma(at(pixels, px+dx, py+dy));
+                if (value > led_luma(at(pixels, hx, hy))) { hx = px+dx; hy = py+dy; }
+                if (value < led_luma(at(pixels, lx, ly))) { lx = px+dx; ly = py+dy; }
+            }
+            if (led_luma(at(pixels, hx, hy))-led_luma(at(pixels, lx, ly)) >= 12)
+                layout->dots.push_back({hx, hy, lx, ly});
+        }
+    }
+    if (layout->dots.size() < 24) return {};
+    for (int i = 215; i <= 467; i += 5) {
+        const int px = x(586+(i-163)*70/1000), py = y(i);
+        layout->edges.push_back({px, py, (std::max)(2,13*roi.width/1000), (std::max)(4,25*roi.width/1000)});
+    }
+    return layout;
+}
+
+using LedField = double LedReading::*;
+constexpr std::array<LedField, 10> led_fields{{&LedReading::clipping, &LedReading::dot, &LedReading::white,
+    &LedReading::green, &LedReading::green_signal, &LedReading::green_share, &LedReading::color,
+    &LedReading::edge, &LedReading::black, &LedReading::separation}};
+
+LedReading measure_led(TunePixels pixels, const LedScreenLayout& layout) {
+    struct Patch {
+        Histogram y{}, advantage{};
+        std::array<double, 3> chroma{};
+        Count count = 0, clipped = 0, green = 0, chroma_count = 0;
+    };
+    const auto patch = [&](TuneRegion area) {
+        Patch result;
+        for (int y = area.y; y < area.y+area.height; ++y) for (int x = area.x; x < area.x+area.width; ++x) {
+            const auto* p = at(pixels, x, y);
+            const int diff = p[1]-(std::max)(p[0], p[2]);
+            ++result.count;
+            ++result.y[led_luma(p)];
+            ++result.advantage[(std::clamp)(diff,-128,127)+128];
+            result.clipped += (std::max)({p[0],p[1],p[2]}) >= 250;
+            result.green += diff >= 8;
+            const int total = p[0]+p[1]+p[2];
+            if (total > 96 && (std::min)({p[0],p[1],p[2]}) < 250) {
+                for (int c = 0; c < 3; ++c) result.chroma[c] += static_cast<double>(p[c])/total;
+                ++result.chroma_count;
+            }
+        }
+        return result;
+    };
+    const auto w = patch(layout.white), g = patch(layout.green), b = patch(layout.black);
+    const auto difference = [&](const auto& pairs, double fraction) {
+        Histogram h{};
+        for (auto p : pairs) ++h[(std::max)(0, led_luma(at(pixels,p[0],p[1]))-led_luma(at(pixels,p[2],p[3])))];
+        return percentile(h,pairs.size(),fraction);
+    };
+    Histogram edges{};
+    for (auto edge : layout.edges) {
+        Histogram left{}, right{};
+        for (int dx = edge[2]; dx <= edge[3]; ++dx) {
+            ++left[led_luma(at(pixels,edge[0]-dx,edge[1]))];
+            ++right[led_luma(at(pixels,edge[0]+dx,edge[1]))];
+        }
+        const Count n = edge[3]-edge[2]+1;
+        ++edges[(std::max)(0, percentile(left,n,.5)-percentile(right,n,.5))];
+    }
+    double chroma = 0;
+    if (w.chroma_count && g.chroma_count) for (int c = 0; c < 3; ++c) {
+        const auto delta = w.chroma[c]/w.chroma_count-g.chroma[c]/g.chroma_count;
+        chroma += delta*delta;
+    }
+    return {100.*w.clipped/w.count, static_cast<double>(difference(layout.dots,.5)),
+        static_cast<double>(percentile(w.y,w.count,.9)), percentile(g.advantage,g.count,.5)-128.,
+        static_cast<double>(percentile(g.y,g.count,.9)), 100.*g.green/g.count, std::sqrt(chroma),
+        static_cast<double>(percentile(edges,layout.edges.size(),.5)), static_cast<double>(percentile(b.y,b.count,.9)),
+        static_cast<double>(percentile(w.y,w.count,.5)-percentile(b.y,b.count,.5))};
+}
+
 void add_average(TuneMetrics& to, const TuneMetrics& from, double weight) {
     if (!from.present) return;
     to.present = true;
@@ -162,6 +278,8 @@ double clip_penalty(double clipped) { return clipped*(0.6+0.4*clipped); }
 TuneClassification classify_tune_target(TunePixels pixels, TuneRegion region) {
     TuneClassification classification;
     if (!valid(pixels, region)) return classification;
+    classification.led = detect_led_screen(pixels, region);
+    if (classification.led) { classification.mode = TuneMode::LedScreen; return classification; }
     const auto roi = center(region);
     const auto count = static_cast<std::size_t>(roi.width)*roi.height;
     using Color = std::array<std::uint8_t, 3>;
@@ -240,7 +358,9 @@ TuneClassification classify_tune_target(TunePixels pixels, TuneRegion region) {
 TuneReading measure_tune_target(TunePixels pixels, TuneRegion region, const TuneClassification& classification) {
     TuneReading result;
     if (!valid(pixels, region)) return result;
-    if (classification.mode == TuneMode::Generic) {
+    if (classification.led && valid(pixels, classification.led->region)) {
+        result.led = measure_led(pixels, *classification.led);
+    } else if (classification.mode == TuneMode::Generic) {
         const auto roi = center(region);
         Accumulator stats;
         for (int y = 0; y < roi.height; ++y) {
@@ -258,7 +378,48 @@ TuneReading measure_tune_target(TunePixels pixels, TuneRegion region, const Tune
     return result;
 }
 
+namespace {
+double led_quantile(const std::array<TuneReading, kLedSamples>& samples, LedField field, double fraction) {
+    std::array<double, kLedSamples> values{};
+    std::transform(samples.begin(), samples.end(), values.begin(), [&](const auto& sample) { return sample.led.*field; });
+    std::sort(values.begin(), values.end());
+    const double index = fraction*(values.size()-1);
+    return values[static_cast<std::size_t>(index)]*(1-index+std::floor(index)) +
+        values[static_cast<std::size_t>(std::ceil(index))]*(index-std::floor(index));
+}
+}
+
+TuneReading summarize_led_samples(const std::array<TuneReading, kLedSamples>& samples) {
+    TuneReading result;
+    for (auto field : led_fields) result.led.*field = led_quantile(samples, field, .5);
+    return result;
+}
+
+bool accept_led_candidate(const std::array<TuneReading, kLedSamples>& samples,
+                          const std::array<TuneReading, kLedSamples>& baseline) {
+    const auto ref = summarize_led_samples(baseline).led;
+    const auto reading = summarize_led_samples(samples).led;
+    const auto low = [](const auto& group, LedField field) { return led_quantile(group, field, .1); };
+    const auto spread = [&](const auto& group, LedField field) { return led_quantile(group, field, .9)-low(group,field); };
+    return low(samples,&LedReading::white) >= .70*low(baseline,&LedReading::white) &&
+        low(samples,&LedReading::green_signal) >= .60*low(baseline,&LedReading::green_signal) &&
+        low(samples,&LedReading::edge) >= .75*low(baseline,&LedReading::edge) &&
+        low(samples,&LedReading::separation) >= .75*low(baseline,&LedReading::separation) &&
+        reading.clipping <= ref.clipping-(std::max)(3.,spread(baseline,&LedReading::clipping)) &&
+        reading.dot >= ref.dot+(std::max)(3.,spread(baseline,&LedReading::dot)) &&
+        reading.green_share >= (std::max)(5.,low(baseline,&LedReading::green_share)-5.) &&
+        spread(samples,&LedReading::clipping) <= (std::max)(12.,3*spread(baseline,&LedReading::clipping)) &&
+        spread(samples,&LedReading::green) <= (std::max)(12.,3*spread(baseline,&LedReading::green));
+}
+
 double score_tune_target(const TuneReading& reading, TuneMode mode) {
+    if (mode == TuneMode::LedScreen) {
+        const auto& m = reading.led;
+        const auto unit = [](double value) { return (std::clamp)(value,0.,1.); };
+        return (32*(.55*unit(1-m.clipping/100) + .45*unit(m.dot/150)) +
+                22*(.55*unit(m.green/65) + .45*unit(m.green_share/80)) + 12*unit(m.color/.30) +
+                16*unit(m.edge/180) + 8*(.60*unit(m.separation/200) + .40*unit(1-m.black/100)))/.90;
+    }
     if (mode == TuneMode::Generic) {
         const auto& m = reading.overall;
         const double clipping = 0.7*clip_penalty(m.clipped_white) + 0.3*clip_penalty(m.clipped);

@@ -7,6 +7,7 @@ namespace {
 constexpr double improvement = 0.12;
 constexpr unsigned rollback_reserve = 2*static_cast<unsigned>(kTuneProperties)+4;
 constexpr auto brightness = tune_index(TuneProperty::Brightness);
+constexpr auto exposure = tune_index(TuneProperty::Exposure);
 
 std::int64_t range_steps(const TuneControl& c) {
     return c.step > 0 ? (static_cast<std::int64_t>(c.maximum)-c.minimum)/c.step : 0;
@@ -48,7 +49,11 @@ void AutoTuneSearch::start(TuneCamera& camera, const TuneSample& initial, std::u
     current_ = candidate_ = anchor_ = best_ = result_.original;
     started_ = last_frame_ = now;
     sequence_ = initial.sequence;
-    samples_[count_++] = measure_tune_target(initial.pixels, region_, result_.classification);
+    const auto reading = measure_tune_target(initial.pixels, region_, result_.classification);
+    if (result_.classification.mode == TuneMode::LedScreen) {
+        led_samples_[count_++] = reading;
+        led_next_sample_ = initial.received_tick+135;
+    } else samples_[count_++] = reading;
     status_ = TuneStatus::Running;
     measuring_ = true;
 }
@@ -191,9 +196,75 @@ bool AutoTuneSearch::next_candidate() {
     }
 }
 
+bool AutoTuneSearch::next_led_candidate() {
+    constexpr std::array<long, 4> exposures{{-10,-9,-8,-9}};
+    const auto& e = result_.original[exposure];
+    const auto& b = result_.original[brightness];
+    if (unavailable_[exposure] || unavailable_[brightness] || !e.available || !e.manual_supported ||
+        !b.available || !b.manual_supported || b.automatic || !valid_value(e) || !valid_value(b)) return false;
+    while (point_ < exposures.size()) {
+        candidate_ = result_.original;
+        candidate_[exposure].value = exposures[point_];
+        candidate_[exposure].automatic = false;
+        if (point_+1 != exposures.size()) candidate_[brightness].value = 120;
+        ++point_;
+        if (valid_value(candidate_[brightness]) && valid_value(candidate_[exposure]) &&
+            (!same_tune_control(candidate_[exposure],result_.original[exposure]) ||
+             !same_tune_control(candidate_[brightness],result_.original[brightness]))) return true;
+    }
+    return false;
+}
+
+void AutoTuneSearch::tick_led(TuneCamera& camera, std::uint64_t now) {
+    TuneSample frame;
+    if (!camera.next_frame(sequence_,frame) || frame.sequence <= sequence_) return;
+    sequence_ = frame.sequence;
+    if (frame.pixels.width != region_.width || frame.pixels.height != region_.height) return;
+    last_frame_ = now;
+    if (frame.received_tick < led_next_sample_) return;
+    led_next_sample_ = frame.received_tick+135+(37*count_)%91;
+    led_samples_[count_++] = measure_tune_target(frame.pixels,region_,result_.classification);
+    if (count_ < led_samples_.size()) return;
+    count_ = 0;
+    const auto reading = summarize_led_samples(led_samples_);
+    const auto score = score_tune_target(reading,TuneMode::LedScreen);
+    if (stage_ == TuneStage::Baseline) {
+        led_baseline_ = led_samples_;
+        result_.before = result_.after = reading;
+        result_.before_score = result_.after_score = score;
+        stage_ = TuneStage::Manual;
+    } else if (stage_ == TuneStage::Review) {
+        if (!accept_led_candidate(led_samples_,led_baseline_) || score <= result_.before_score+improvement) {
+            result_.unstable = true;
+            result_.improved = false;
+            best_ = result_.original;
+            result_.after = result_.before;
+            result_.after_score = result_.before_score;
+        } else {
+            result_.after = reading;
+            result_.after_score = score;
+        }
+        finish(camera);
+        return;
+    } else if (accept_led_candidate(led_samples_,led_baseline_) && score > result_.after_score+improvement) {
+        best_ = current_;
+        result_.after = reading;
+        result_.after_score = score;
+        result_.improved = true;
+    }
+    if (next_led_candidate()) {
+        if (!apply(camera,candidate_)) { cancel(camera); return; }
+    } else if (result_.improved) {
+        stage_ = TuneStage::Review;
+        if (!apply(camera,best_)) { cancel(camera); return; }
+    } else { finish(camera); return; }
+    led_next_sample_ = camera.clock_ms()+2200;
+}
+
 void AutoTuneSearch::tick(TuneCamera& camera, std::uint64_t now) {
     if (status_ != TuneStatus::Running) return;
     if (now-started_ >= deadline_ms || now-last_frame_ >= 5000) { cancel(camera, TuneStatus::TimedOut); return; }
+    if (result_.classification.mode == TuneMode::LedScreen) { tick_led(camera,now); return; }
     if (stage_ != TuneStage::Baseline && now-started_ >= search_ms) { finish(camera); return; }
     if (measuring_) {
         TuneSample frame;

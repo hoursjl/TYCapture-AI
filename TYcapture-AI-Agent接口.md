@@ -22,8 +22,9 @@ AUTOTUNE UNDO <session>
 | AUTOTUNE | `OK AUTOTUNE length=N` | 独占调整，命名管道的等待周期为 30 秒。可在属性窗口或“视图 → 取消自动调整”取消。客户端断开会取消尚在运行的请求。 |
 | AUTOTUNE UNDO | `OK AUTOTUNE_UNDO length=N` | 恢复本次预览会话最近一次实际应用的调整前参数及模式，并同步保存。成功返回 `{"restored":true}`。 |
 
-`METRICS` 的 `mode` 为 `testcard` 或 `generic`。`classification` 按 `white/red/green/blue/black` 返回平滑后的 `mean_bgr`、稳定像素覆盖比例 `coverage` 和匹配状态 `matched`。无可用样本的类别为 JSON null。以 ROI 中心 90% 为范围，用 5×5 局部均值抑制亮点和暗缝的影响，并剔除颜色类别间的一像素边缘。黑类按亮度分布确定，白类按相对亮度和三通道均衡度确定，彩色按占优通道确定。五类稳定像素分别占至少 3% 且相对关系成立时使用测试卡模式，可使用五色条或五色色块图。
+`METRICS` 的 `mode` 为 `led_screen`、`testcard` 或 `generic`。以下颜色分类规则适用于 `testcard` 与 `generic`。`classification` 按 `white/red/green/blue/black` 返回平滑后的 `mean_bgr`、稳定像素覆盖比例 `coverage` 和匹配状态 `matched`。无可用样本的类别为 JSON null。以 ROI 中心 90% 为范围，用 5×5 局部均值抑制亮点和暗缝的影响，并剔除颜色类别间的一像素边缘。黑类按亮度分布确定，白类按相对亮度和三通道均衡度确定，彩色按占优通道确定。五类稳定像素分别占至少 3% 且相对关系成立时使用测试卡模式，可使用五色条或五色色块图。
 
+- `led_screen` 识别已校准的 5×3 LED 色块布局。`led` 返回 `white_clip_percent`（0–100）、`dot_contrast`、`green_advantage`、`white_green_chroma`（归一化色度距离）、`edge_contrast` 和 `black_p90`。调整使用固定屏内区域，每档采集 12 张稳定帧，并保留当前白平衡。
 - 测试卡模式用 `bands` 返回各色读数。调整时在首帧的分类位置上测量未经平滑的 BGR 像素。
 - 通用模式用 `overall` 返回整区读数。调整期间保留白平衡和自动／手动模式。
 - 读数含 `mean_bgr`、`peak_bgr`（各通道 P99）、`clipped_bgr`（各通道 ≥250 的比例）、`peak`（像素最亮通道 P99）、`peak999`、`clipped`（任一通道削顶）、`clipped_white`（三通道同时削顶）、`mean_luma`、`luma01`、`luma99`、`dynamic_range`、`modulation`（`(亮度 P90+1)/(亮度 P10+1)`）、`local_contrast`（通用模式相邻像素亮度差 P95）、`bright_saturation`（通用模式最亮 20% 像素的平均饱和度）、`purity`（红绿蓝类主通道占比）及 `white_balance`（最小／最大通道 P99）。亮度单位为 8 位码值。削顶率、饱和度、颜色纯度和白平衡比在 0–1 之间。

@@ -32,6 +32,8 @@ inline const wchar_t* localize_ui_text(const wchar_t* text) {
         {L"Monitor ambient light", L"监测环境光变化"},
         {L"Ambient light changed. Run auto tune again.", L"环境光已变化，建议重新自动调整"},
         {L"Start or resume preview first.", L"请先启动或恢复预览。"}, {L"Select an LED region first.", L"请先框选 LED 区域。"},
+        {L"Full-screen LED mode", L"整屏 LED 模式"},
+        {L"LED white clipping / dot contrast / green advantage", L"LED 白块削顶 / 点阵明暗差 / 绿色优势"},
         {L"Test card mode", L"测试卡模式"}, {L"Generic mode", L"通用模式"},
         {L"Use the test card for more accurate color calibration.", L"建议打开测试卡以获得更准确的颜色校准。"},
         {L"Auto tune operation failed", L"自动调整操作失败"}, {L"See auto tune details", L"请查看自动调整详情"},

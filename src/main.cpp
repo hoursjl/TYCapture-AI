@@ -342,7 +342,8 @@ std::wstring auto_tune_status_summary(const tycapture::AutoTuneRequest& request)
     const bool generic = result.classification.mode == tycapture::TuneMode::Generic;
     wchar_t summary[256]{};
     swprintf_s(summary, text(L"Auto tune complete (%ls)  Score %.2f → %.2f. Uncheck Auto tune to restore the original settings."),
-        text(generic ? L"Generic mode" : L"Test card mode"), result.before_score, result.after_score);
+        text(generic ? L"Generic mode" : result.classification.mode == tycapture::TuneMode::LedScreen ?
+             L"Full-screen LED mode" : L"Test card mode"), result.before_score, result.after_score);
     std::wstring message(summary);
     if (FAILED(request.save_status)) message += std::wstring(L" ") + text(L"Camera settings could not be saved.");
     if (generic) message += std::wstring(L" ") + text(L"Use the test card for more accurate color calibration.");

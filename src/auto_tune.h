@@ -61,6 +61,8 @@ private:
     bool apply(TuneCamera& camera, const TuneSettings& target);
     void finish(TuneCamera& camera);
     bool next_candidate();
+    bool next_led_candidate();
+    void tick_led(TuneCamera& camera, std::uint64_t now);
     void prepare_stage();
     void schedule_pair(TuneProperty property, std::int64_t delta);
     bool writable(TuneProperty property) const;
@@ -69,6 +71,7 @@ private:
     TuneSettings current_{}, candidate_{}, anchor_{}, best_{};
     std::array<bool, kTuneProperties> touched_{}, unavailable_{};
     std::array<TuneReading, 5> samples_{};
+    std::array<TuneReading, kLedSamples> led_samples_{}, led_baseline_{};
     TuneRegion region_{};
     TuneStatus status_ = TuneStatus::Idle;
     TuneStage stage_ = TuneStage::Baseline;
@@ -80,6 +83,7 @@ private:
     std::int64_t delta_ = 0;
     double local_score_ = 0;
     bool measuring_ = false;
+    std::uint64_t led_next_sample_ = 0;
 };
 
 bool same_tune_control(TuneControl a, TuneControl b);

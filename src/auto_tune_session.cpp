@@ -110,8 +110,14 @@ AutoTuneUndoState undo_state(Preview* preview, FocusTargetSnapshot target, std::
 }
 
 TuneRegion area(TunePixels pixels) { return {0, 0, pixels.width, pixels.height}; }
-const char* mode_name(TuneMode mode) { return mode == TuneMode::TestCard ? "testcard" : "generic"; }
-const wchar_t* mode_label(TuneMode mode) { return localize_ui_text(mode == TuneMode::TestCard ? L"Test card mode" : L"Generic mode"); }
+const char* mode_name(TuneMode mode) {
+    if (mode == TuneMode::LedScreen) return "led_screen";
+    return mode == TuneMode::TestCard ? "testcard" : "generic";
+}
+const wchar_t* mode_label(TuneMode mode) {
+    if (mode == TuneMode::LedScreen) return localize_ui_text(L"Full-screen LED mode");
+    return localize_ui_text(mode == TuneMode::TestCard ? L"Test card mode" : L"Generic mode");
+}
 
 bool blue_cast(const TuneResult& result) {
     const auto& green = result.after.bands[2];
@@ -150,7 +156,12 @@ void metrics_json(std::ostream& out, const TuneClassification& classification, c
             << f.mean_bgr[1] << ',' << f.mean_bgr[2] << "]}";
     }
     out << '}';
-    if (classification.mode == TuneMode::Generic) {
+    if (classification.mode == TuneMode::LedScreen) {
+        const auto& m = reading.led;
+        out << ",\"led\":{\"white_clip_percent\":" << m.clipping << ",\"dot_contrast\":" << m.dot
+            << ",\"green_advantage\":" << m.green << ",\"white_green_chroma\":" << m.color
+            << ",\"edge_contrast\":" << m.edge << ",\"black_p90\":" << m.black << '}';
+    } else if (classification.mode == TuneMode::Generic) {
         out << ",\"overall\":";
         metrics_fields(out, reading.overall);
     } else {
@@ -458,7 +469,11 @@ std::wstring auto_tune_result_text(const AutoTuneRequest& request) {
         if (r.skipped[i] && r.original[i].available) { out << L"   "; label(L"Skipped by driver"); }
         out << L"\r\n";
     }
-    if (r.classification.mode == TuneMode::Generic) {
+    if (r.classification.mode == TuneMode::LedScreen) {
+        const auto& m = r.after.led;
+        label(L"LED white clipping / dot contrast / green advantage");
+        out << L"  " << m.clipping << L"% / " << m.dot << L" / " << m.green << L"\r\n";
+    } else if (r.classification.mode == TuneMode::Generic) {
         const auto& m = r.after.overall;
         label(L"Peak / clipping / white clipping"); out << L"  " << m.peak << L" / " << 100*m.clipped << L"% / " << 100*m.clipped_white << L"%\r\n";
         label(L"Dynamic range / edge contrast / bright saturation");
